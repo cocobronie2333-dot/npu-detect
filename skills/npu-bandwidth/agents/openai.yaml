@@ -1,4 +1,4 @@
 interface:
   display_name: "NPU 带宽巡检"
-  short_description: "指定昇腾服务器生成 UB 拓扑和六项带宽报告，标记低于阈值的卡和链路"
-  default_prompt: "用 $npu-bandwidth 为指定机器生成六项带宽巡检 HTML，列出低于阈值的场景和卡号。"
+  short_description: "950DT / 950PR 实线拓扑、六项带宽巡检与 28 对 Mesh 双向峰值"
+  default_prompt: "用 $npu-bandwidth 为指定机器生成拓扑报告，区分断链、降宽、带宽告警和未测项。主动实测时默认包含 28 对 Mesh。"

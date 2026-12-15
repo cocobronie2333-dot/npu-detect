@@ -23,7 +23,10 @@ def parse_ports(output, ids):
     return ports
 
 
-def host_topology(client, ids):
+SUPPORTED = ("Ascend950DT", "Ascend950PR")
+
+
+def host_topology(client, ids, chip):
     # Affinity and the host interconnect are distinct from the port-to-peer map.
     command = r"""export LC_ALL=C
 npu-smi info -m 2>/dev/null
@@ -46,7 +49,7 @@ PY"""
     identity = set()
     for line in raw.splitlines():
         fields = line.split()
-        if len(fields) == 5 and fields[-1] == "Ascend950DT" and fields[0] == fields[1] == fields[3]:
+        if len(fields) == 5 and fields[-1] == chip and fields[0] == fields[1] == fields[3]:
             if fields[0].isdigit():
                 identity.add(int(fields[0]))
         if match := re.fullmatch(r"HOSTLINK ([0-7]) ([012])", line):
@@ -122,7 +125,7 @@ def link_readings(client, ids):
             if [ "$val" = UP ] && [ -n "$row" ]; then
                 timeout 2s hccn_tool -g -speed -i "$i" -u "$d" -p "$p" 2>/dev/null |
                     awk -F'|' '$2 ~ /^ *[0-7] *$/ {
-                        gsub(/ /,""); print "SPEED",$2,$3,$4,$5,$7
+                        gsub(/ /,""); print "SPEED",$2,$3,$4,$5,$7,$6
                     }'
             fi
         done; done
@@ -133,9 +136,9 @@ def link_readings(client, ids):
         m = re.fullmatch(r"INFO ([0-7]) ([01]) (\d) (UP|DOWN) (\d+) (UB|ETH) (Electrical|Optical)", line)
         if m and int(m[1]) in info:
             info[int(m[1])][m[2]+"/"+m[3]] = dict(status=m[4], capacity=int(m[5]), kind=m[6], media=m[7])
-        m = re.fullmatch(r"SPEED ([0-7]) ([01]) (\d) (\d+)G (X\d+)", line)
+        m = re.fullmatch(r"SPEED ([0-7]) ([01]) (\d) (\d+)G (X\d+)(?: (X\d+))?", line)
         if m and int(m[1]) in info:
-            info[int(m[1])].setdefault(m[2]+"/"+m[3], {}).update(speed=int(m[4]), width=m[5])
+            info[int(m[1])].setdefault(m[2]+"/"+m[3], {}).update(speed=int(m[4]), width=m[5], maxWidth=m[6])
     return parse_ports(raw, ids), info
 
 
@@ -185,11 +188,12 @@ def collect_links(client, cards, processes, host=None):
     chip = re.search(r"Chip Name\s*:\s*(\S+)", board)
     main = re.search(r"Main Board ID\s*:\s*(\S+)", board)
     if not (product == "Atlas 850E" and main and main[1].lower() == "0x27"
-            and chip and chip[1] == "Ascend950DT"):
-        return {"error": "无法匹配 Atlas 850E / 950DT / 0x27 端口布局。请核对机型及 npu-smi 查询权限。"}
+            and chip and chip[1] in SUPPORTED
+            and len(cards) == 8 and all(c.get("name") == chip[1] for c in cards)):
+        return {"error": "无法匹配 Atlas 850E / 950DT 或 950PR / 0x27 端口布局。请核对机型及 npu-smi 查询权限。"}
     ports, readings = link_readings(client, ids)
     try:
-        topology = host_topology(client, ids)
+        topology = host_topology(client, ids, chip[1])
     except (OSError, TimeoutError):
         topology = {}
     rows = []
@@ -197,7 +201,12 @@ def collect_links(client, cards, processes, host=None):
         i = card["id"]
         idle = card["is_idle"] and not processes.get(i)
         state = "idle" if idle else "busy" if processes.get(i) else "other"
-        rows.append({"id": i, "ports": ports[i], "links": readings[i], **topology.get(i, {}),
+        codes = []
+        if card["health"] == "Warning":
+            report = read(client, f"npu-smi info -t health -i {i}")
+            codes = re.findall(r"(?m)^\s*Error Code\s*:\s*([^\r\n]+)", report)
+            codes = " ".join(codes).split()
+        rows.append({"id": i, "errors": codes, "occupied": bool(processes.get(i)), "ports": ports[i], "links": readings[i], **topology.get(i, {}),
                      "state": state, "util": card["util_percent"],
                      "free": card["hbm_free_percent"], "health": card["health"]})
     data = {"model": product, "chip": chip[1], "board": main[1], "cards": rows,

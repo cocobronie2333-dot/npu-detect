@@ -1,3 +1,5 @@
+// Only per-rank host metrics can be shown on an individual CPU branch.
+let hostWarnings={};
 function buildBench(data){
   const root=$('bw6'),rows=data.results;
   root.replaceChildren();
@@ -44,6 +46,39 @@ function buildBench(data){
   add(meta,'p','AlltoAll 每个对端 64 MiB，取三轮最佳跨卡有效吞吐，仅计发送，排除本卡。理论带宽按 56 个单向端口求和。');
   add(foot,'small','单卡汇总取最低值 · 并发汇总为整机值 · 点击 Rank 查看拓扑');
   if(data.notice)add(root,'div',data.notice,'b-note');
+  if(data.diagnostic)add(root,'div',data.diagnostic,'b-note');
+  if(data.observation){
+    const {ports,finished}=data.observation;
+    const box=add(root,'details','','b-detail');
+    box.open=true;
+    add(box,'summary','业务流量快照 · '+when(finished)+' 北京时间 · 200 ms 窗口峰值，单位 MB/s');
+    const list=add(box,'div','','b-meta');
+    const describe=v=>v?'TX '+rate(v.TX)+' / RX '+rate(v.RX):'未取得';
+    add(list,'p','每卡单独展示主机端口与机内 Mesh 最忙端口。按端口 TX、RX 中的较大值选取，不参与带宽告警判定。');
+    for(const c of data.cards){
+      const sample=p=>ports[c.id+':'+p];
+      const mesh=Array.from({length:7},(_,i)=>'1/'+(i+1)).filter(p=>sample(p));
+      const peak=p=>Math.max(sample(p).TX,sample(p).RX);
+      mesh.sort((a,b)=>peak(b)-peak(a));
+      const row=add(list,'details','');
+      add(row,'summary','NPU '+c.id+'　0/0 '+describe(sample('0/0'))+'　1/0 '+describe(sample('1/0'))+
+          (mesh.length?'　Mesh '+mesh[0]+' '+describe(sample(mesh[0])):'　Mesh 未取得'));
+      for(const p of mesh)add(row,'p',p+'　'+describe(sample(p)));
+    }
+  }
+  const issues=[];
+  for(const c of data.cards){
+    const affected=[];
+    for(const [p,v] of Object.entries(c.links)){
+      if(v.status==='DOWN')affected.push(v.kind+' '+p+' DOWN');
+      else if(v.speed && v.speed<v.capacity)
+        affected.push(p+' '+v.capacity+' → '+v.speed+' Gbps'+(v.maxWidth?' ('+v.maxWidth+' → '+v.width+')':''));
+    }
+    if(c.health!=='OK'||affected.length)
+      issues.push('NPU '+c.id+' · '+[c.health!=='OK'?[c.health,...new Set(c.errors||[])].join(' '):'',...affected].filter(Boolean).join('，'));
+  }
+  if(issues.length)add(root,'div','端口与健康告警　'+issues.join('　｜　'),'b-note');
+  if(data.chip==='Ascend950PR')add(root,'div','950PR 使用端口标称速率折算，主机侧按每卡 0/0 单口计算。告警线为自定义巡检参考，未做厂商验收标定。','b-note');
   let thresholds=[...data.limits];
   const titles=['单卡 H2D','单卡 D2H','并发 H2D','并发 D2H','最慢 D2H','Mesh AlltoAll'];
   const perCard=i=>rows[i].per||rows[i].cards||[];
@@ -134,6 +169,16 @@ function buildBench(data){
     for(const msg of alerts)add(warning,'p',msg);
     if(unset.length)add(warning,'small','缺少数据　'+unset.join('、'));
     if(!alerts.length&&!unset.length)add(warning,'p','六项带宽均达到巡检线。');
+    hostWarnings={};
+    for(const idx of [4,1,0]){
+      const row=rows[idx];
+      for(const rank of info[idx].bad){
+        const value=rate(row.per[rank]),limit=rate(row.caps[rank]*thresholds[idx]/100);
+        const name=idx===4?'并发 D2H':titles[idx],toHost=idx!==0;
+        const tip='Rank '+rank+' · '+name+' · '+(toHost?'NPU → 主机':'主机 → NPU')+' · '+value+' < '+limit+' GB/s';
+        (hostWarnings[rank]??=[]).push({value,limit,name,toHost,tip});
+      }
+    }
     root.dataset.warnCards=[...hits].join(',');
     root.dataset.alerts=alerts.length;
     if(current&&byId(selectedId))drawMap(byId(selectedId),inspected);

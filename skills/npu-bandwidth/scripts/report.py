@@ -1,6 +1,7 @@
 """Generate the offline NPU Detect report for one machine. No probe on normal reads."""
 
 import argparse
+import csv
 import json
 import math
 import re
@@ -8,6 +9,8 @@ import shlex
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+from ub_links import SUPPORTED
 
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE.parent / "assets"
@@ -76,12 +79,8 @@ def fingerprint(data):
 def check(data, host):
     if key(data["host"]) != key(host) or [c["id"] for c in data["cards"]] != IDS:
         raise ValueError("快照主机不匹配或未取得 8 张卡。")
-    if [data[k] for k in ("model", "chip", "board")] != [
-        "Atlas 850E",
-        "Ascend950DT",
-        "0x27",
-    ]:
-        raise ValueError("只支持 Atlas 850E / Ascend950DT / 0x27。")
+    if data["model"] != "Atlas 850E" or data["chip"] not in SUPPORTED or data["board"] != "0x27":
+        raise ValueError("只支持 Atlas 850E / Ascend950DT 或 Ascend950PR / 0x27。")
 
 
 def endpoints(data):
@@ -142,90 +141,280 @@ def merge_ports(data, runs):
                     if type(val) in (int, float) and math.isfinite(val) and val >= 0:
                         k = "peak" + field
                         link[k] = max(link.get(k, 0), val)
-                        data["peakTime"] = stamp(r["t"])
+                        group = "hostPeakTime" if isinstance(d, str) else "meshPeakTime"
+                        data[group] = max(data.get(group, ""), stamp(r["t"]))
+                        data["peakTime"] = max(data.get("peakTime", ""), data[group])
 
 
-def clear_ports(data):
-    data.pop("peakTime", None)
+def port_group(p):
+    if p in ("0/0", "1/0"):
+        return "hostPeakTime"
+    if re.fullmatch(r"1/[1-7]", p):
+        return "meshPeakTime"
+
+
+def peak_times(data):
+    # A legacy snapshot may have a single timestamp, even when it only includes host reads.
+    groups = {port_group(p) for c in data["cards"] for p, link in c["links"].items()
+              if "peakTX" in link or "peakRX" in link}
+    return {g: data.get(g) or data.get("peakTime", "") for g in groups if g}
+
+
+def clear_ports(data, only=None):
+    times = peak_times(data)
+    for k in ("peakTime", "hostPeakTime", "meshPeakTime"):
+        data.pop(k, None)
     for c in data["cards"]:
-        for v in c["links"].values():
-            v.pop("peakRX", None)
-            v.pop("peakTX", None)
+        for p, v in c["links"].items():
+            if only is None or port_group(p) == only:
+                v.pop("peakRX", None)
+                v.pop("peakTX", None)
+    if only:
+        times.pop(only, None)
+        data.update(times)
+        if any(times.values()):
+            data["peakTime"] = max(times.values())
 
 
-def restore(data, cached):
+def restore(data, cached, only=None):
     if fingerprint(data) != fingerprint(cached):
-        data["notice"] = "拓扑或协商速率已变化，并发结果未沿用。"
+        data["notice"] = "拓扑或协商速率已变化，未沿用历史结果。"
         return
-    data["bench"] = cached.get("bench", {})
-    if cached.get("notice"):
-        data["notice"] = cached["notice"]
-    if cached.get("peakTime", "") >= data.get("peakTime", ""):
-        clear_ports(data)
-        if cached.get("peakTime"):
-            data["peakTime"] = cached["peakTime"]
-        for c, s in zip(data["cards"], cached["cards"]):
+    if only != "meshPeakTime":
+        data["bench"] = cached.get("bench", {})
+        for k in ("diagnostic", "notice"):
+            if cached.get(k):
+                data[k] = cached[k]
+    current = peak_times(data)
+    for group, at in peak_times(cached).items():
+        if (only and group != only) or not at or at < current.get(group, ""):
+            continue
+        clear_ports(data, group)
+        for c, old in zip(data["cards"], cached["cards"]):
             for p, v in c["links"].items():
-                if v.get("status") == "UP":
-                    v.update(
-                        {
-                            k: a
-                            for k, a in s["links"].get(p, {}).items()
-                            if k in ("peakRX", "peakTX")
-                        }
-                    )
+                if port_group(p) == group and v.get("status") == "UP":
+                    source = old["links"].get(p, {})
+                    for k in ("peakRX", "peakTX"):
+                        if k in source:
+                            v[k] = source[k]
+        data[group] = at
+        data["peakTime"] = max(data.get("peakTime", ""), at)
 
 
-def measure(data, host, monitor, with_ports):
+def mesh_records(data, runs):
+    """Check both 200 ms samples at each endpoint for every directed transfer."""
+    records = []
+    seen = set()
+    expected = {(a, b) for a in IDS for b in IDS if a != b}
+    for r in runs:
+        if "flows" not in r or isinstance(r["flows"][0][1], str):
+            continue
+        a, b = r["flows"][0]
+        if (a, b) not in expected or (a, b) in seen or len(r["readings"]) != 2:
+            raise ValueError("Mesh 测量方向重复或窗口不完整。")
+        seen.add((a, b))
+        ports = []
+        peaks = []
+        for src, dst, direction in ((a, b, "TX"), (b, a, "RX")):
+            port, = [p for p, peer in data["cards"][src]["peers"].items() if peer[0] == dst]
+            samples = [w.get(f"{src}:{port}", {}).get(direction) for w in r["readings"]]
+            if not all(type(x) in (int, float) and math.isfinite(x) and x >= 0 for x in samples):
+                raise ValueError(f"NPU {src} {port} 缺少 {direction} 采样，未覆盖历史数据。")
+            ports.append(port)
+            peaks.append(round(max(samples) / 1000, 5))
+        records.append([a, ports[0], b, ports[1], *peaks, stamp(r["t"])])
+    if seen != expected:
+        raise ValueError(f"Mesh 只取得 {len(seen)}/56 个方向，未覆盖历史数据。")
+    return records
+
+
+def write_mesh_csv(path, records):
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["源NPU", "源端口", "目标NPU", "目标端口", "源端TX峰值_GB/s", "目标端RX峰值_GB/s", "采样结束_UTC"])
+        w.writerows(records)
+    print(path.resolve())
+
+
+def diagnostic_warnings(data, allow_external):
+    """Only isolate confirmed external lane drops on an otherwise idle PR node."""
+    warnings = {}
+    for c in data["cards"]:
+        if c.get("hostLink") != "UB" or c.get("occupied") or c["state"] == "busy":
+            raise ValueError("设备有进程或主机 UB 未确认，未启动压测。")
+        if data["chip"] == "Ascend950PR":
+            for p in ["0/0"] + [f"1/{i}" for i in range(8)]:
+                v = c["links"].get(p, {})
+                if not (v.get("kind") == "UB" and v.get("status") == "UP"
+                        and v.get("speed") == v.get("capacity") == 400
+                        and v.get("width") == v.get("maxWidth") == "X4"):
+                    raise ValueError(f"NPU {c['id']} 主机或 Mesh 端口 {p} 未确认全速，已停止。")
+        if c["health"] == "OK" and c["state"] == "idle":
+            continue
+        codes = c.get("errors", [])
+        down = [p for p, v in c["links"].items() if v.get("kind") == "UB"
+                and v.get("speed", 0) < v.get("capacity", 0)]
+        if not (allow_external and data["chip"] == "Ascend950PR"
+                and c["health"] == "Warning" and set(codes) == {"81B18605"}
+                and c.get("occupied") is False and c["util"] == 0 and (c["free"] or 0) >= 90
+                and len(down) == len(codes) and all(re.fullmatch("0/[1-8]", p) for p in down)
+                and all(c["links"][p].get("status") == "UP"
+                        and c["links"][p].get("width") == "X2"
+                        and c["links"][p].get("maxWidth") == "X4"
+                        and c["links"][p].get("capacity") == 400
+                        and c["links"][p].get("speed") == 200 for p in down)):
+            raise ValueError(f"NPU {c['id']} 非空闲或存在未隔离的健康告警，已停止。")
+        warnings[c["id"]] = down
+    return warnings
+
+
+def require_idle_for_pairs(data):
+    if any(c.get("occupied") is not False or c.get("util") != 0
+           or (c.get("free") or 0) < 90 for c in data["cards"]):
+        raise ValueError("逐对测试要求八卡均无占用、利用率为零且空闲显存至少 90%。")
+
+
+def measure(data, host, monitor, with_ports=True, allow_external=False, *, mesh_only=False):
     from targets import connection
 
-    if any(
-        c["state"] != "idle" or c["health"] != "OK" or c.get("hostLink") != "UB"
-        for c in data["cards"]
-    ):
-        raise ValueError("8 卡未全部空闲、健康或未确认主机 UB，未启动压测。")
+    check(data, host)
+    if allow_external and data["chip"] != "Ascend950PR":
+        raise ValueError("出框降宽诊断仅适用于 950PR。")
+    warnings = diagnostic_warnings(data, allow_external)
+    if mesh_only or with_ports:
+        require_idle_for_pairs(data)
+    if warnings:
+        data["diagnostic"] = "诊断时存在出框 UB 降宽告警 81B18605，" + "，".join(
+            f"NPU {i} 端口 " + "、".join(ports) for i, ports in warnings.items()
+        ) + "。仅测试主机与机内 Mesh。"
+    checks = []
+    for c in data["cards"]:
+        i = c["id"]
+        health = "Warning" if i in warnings else "OK"
+        checks.append(f"""grep -Eq '^[|] +{i} +[|] +{data["chip"]} +[|] +{health} +[|]' <<<"$status" || exit 42""")
+        if i in warnings:
+            codes = " ".join(c["errors"])
+            checks.append(f"""test "$(npu-smi info -t health -i {i} | awk -F: '/Error Code/ {{print $2}}' | xargs)" = "{codes}" || exit 42""")
+    verify = "\n".join(checks)
     edges = endpoints(data)
+    if ({(i, j) for i, p, j, q in edges} != {(i, j) for i in IDS for j in IDS if i < j}
+            or {(i, p) for a, x, b, y in edges for i, p in ((a, x), (b, y))}
+            != {(i, p) for i in IDS for p in range(1, 8)}):
+        raise ValueError("Mesh 端口映射不完整，已停止。")
     if len(edges) != 28 or any(
         any(s != "UP" for s in c["ports"][10:17]) or c["ports"][0] != "UP"
         for c in data["cards"]
     ):
         raise ValueError("未确认主机 0/0 端口和 28 对 Mesh 均已连通，未启动压测。")
+    # On 950PR, sequential first-use device initialization alone can take ~160 s.
+    stage_timeout = 480 if data["chip"] == "Ascend950PR" else 200
     code = (HERE / "probe.py").read_bytes()
     runs = []
-    clear_ports(data)
+    stages = ["ports"] if mesh_only else ["host", "mesh"] + (["ports"] if with_ports else [])
+    if mesh_only:
+        clear_ports(data, "meshPeakTime")
+    elif with_ports:
+        clear_ports(data)
+    else:
+        clear_ports(data, "hostPeakTime")
     with connection(monitor, host) as client:
-        for mode in ["host", "mesh", "ports"] if with_ports else ["host", "mesh"]:
+        for mode in stages:
+            if mode == "ports" and not mesh_only:
+                # Recheck after collective load before starting the separate pairwise stage.
+                from targets import scan_host, label
+                latest = scan_host(monitor, host)
+                if not latest.get("cards"):
+                    raise ValueError("逐对测试前拓扑复查失败。")
+                latest["host"] = label(host)
+                check(latest, host)
+                if (fingerprint(latest) != fingerprint(data)
+                        or diagnostic_warnings(latest, allow_external) != warnings):
+                    raise ValueError("逐对测试前拓扑或告警发生变化，已停止。")
+                require_idle_for_pairs(latest)
             args = shlex.join([mode, json.dumps(edges, separators=(",", ":"))])
             body = f"""set -eo pipefail
 source /usr/local/Ascend/cann/set_env.sh >/dev/null
 export ASCEND_SLOG_PRINT_TO_STDOUT=1 ASCEND_GLOBAL_LOG_LEVEL=3
 ulimit -c 0
+for i in {{0..7}}; do
+    lock="/tmp/ascend-npu-$i.lock"
+    [[ ! -L "$lock" && ( ! -e "$lock" || -f "$lock" ) ]] || exit 44
+    exec {{fd}}<>"$lock"
+    flock -n "$fd" || exit 44
+done
 status=$(npu-smi info)
-[ "$(grep -c 'No running processes found in NPU' <<<"$status")" = 8 ] && [ "$(grep -c '950DT.*OK' <<<"$status")" = 8 ] || exit 42
-timeout -k 6s 200s python3 -B -u - {args} 2>&1 | grep -E '^(BENCH |VERIFIED )' || exit 43
+[ "$(grep -c 'No running processes found in NPU' <<<"$status")" = 8 ] || exit 42
+{verify}
+timeout -k 6s {stage_timeout}s python3 -B -u - {args} 2>&1 | grep --line-buffered -E '^(BENCH |VERIFIED |COMM READY|RuntimeError: |AssertionError: |OSError: |ValueError: |AttributeError: |BrokenBarrierError)' || {{
+    rc=${{PIPESTATUS[0]}}
+    if [ "$rc" = 124 ]; then exit 124; fi
+    exit 43
+}}
 sleep 4
 npu-smi info | grep -c 'No running processes found in NPU' || true"""
             print("测量", mode, flush=True)
             stdin, stdout, _ = client.exec_command(
-                "bash -c " + shlex.quote(body) + " 2>&1", timeout=230
+                "bash -c " + shlex.quote(body) + " 2>&1", timeout=stage_timeout + 40
             )
             stdin.write(code)
             stdin.flush()
             stdin.channel.shutdown_write()
-            lines = stdout.read().decode("utf-8", "replace").splitlines()
+            lines = []
+            for raw in stdout:
+                line = (raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw).rstrip()
+                lines.append(line)
+                if line.startswith("BENCH "):
+                    trial = json.loads(line[6:])
+                    if "iteration" in trial:
+                        print(trial["mode"], trial["iteration"], "/ 3", flush=True)
+                    elif "flows" in trial:
+                        print("峰值", trial["flows"][0], flush=True)
+                elif line.startswith(("VERIFIED ", "COMM READY")):
+                    print(line, flush=True)
             rc = stdout.channel.recv_exit_status()
             if rc or not lines or (mode == "mesh" and "VERIFIED 67108864" not in lines):
-                raise RuntimeError(
-                    f"{mode} 阶段未完成，退出码 {rc}。42 表示机器有占用或健康检查失败。"
-                )
+                detail = next((line[:240] for line in reversed(lines)
+                               if re.match(r"^(RuntimeError|AssertionError|OSError|ValueError|AttributeError):", line)), "")
+                reason = {42: "设备有占用或健康状态变化", 43: "探针失败或超时",
+                          44: "设备锁冲突或锁文件异常", 124: f"超过 {stage_timeout} 秒"}.get(rc, "未完成测量或校验")
+                raise RuntimeError(f"{mode} 阶段已停止，退出码 {rc}，{reason}。{detail}")
             runs.extend(json.loads(l[6:]) for l in lines if l.startswith("BENCH "))
             if lines[-1] != "8":
                 raise RuntimeError("未确认所有设备已释放，已停止后续测试。")
-    data["bench"] = summarize(runs)
-    if set(data["bench"]) != set(MODES):
-        raise RuntimeError("并发试次不完整。")
+    if not mesh_only:
+        data["bench"] = summarize(runs)
+        if set(data["bench"]) != set(MODES):
+            raise RuntimeError("并发试次不完整。")
+    if mesh_only or with_ports:
+        mesh_records(data, runs)
     merge_ports(data, runs)
     return runs
+
+
+def observe(data, host, monitor):
+    """Passive, unsynchronized samples. Keep completely separate from benchmark peaks."""
+    from targets import connection
+    from ub_links import read as remote_read
+
+    command = r"""for i in {0..7}; do (
+    for path in 0/0 1/{0..7}; do
+        timeout 5s hccn_tool -g -peak_bw -i "$i" -u "${path%/*}" -p "${path#*/}" -time 200 2>/dev/null |
+        awk -v i="$i" -v p="$path" '/Peak Bandwidth (TX|RX):/ && $5=="MB/sec" {print i,p,$3,$4}'
+    done
+) & done; wait"""
+    with connection(monitor, host) as client:
+        raw = remote_read(client, "bash -c " + shlex.quote(command), 55)
+    samples = {}
+    for line in raw.splitlines():
+        m = re.fullmatch(r"([0-7]) (0/0|1/[0-7]) (TX|RX): (\d+(?:\.\d+)?)", line.strip())
+        if m:
+            samples.setdefault(m[1] + ":" + m[2], {})[m[3]] = float(m[4])
+    samples = {k: v for k, v in samples.items() if len(v) == 2}
+    if not samples:
+        raise RuntimeError("端口未返回有效的双向带宽读数。")
+    data["observation"] = {"ports": samples, "finished": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    data["notice"] = "只读采样了 %d/72 个端口。下方读数来自当前业务流量，各口采样时间不同，不能相加。六项主动压测未运行。" % len(samples)
+    print("只读带宽采样", len(samples), "/ 72")
 
 
 def report_rows(data):
@@ -260,7 +449,7 @@ def report_rows(data):
             "value": port(cards[0], d),
             "per": [port(c, d) for c in cards],
             "caps": capacities,
-            "at": data.get("peakTime"),
+            "at": peak_times(data).get("hostPeakTime"),
         }
         for i, d in enumerate(("RX", "TX"))
     ]
@@ -287,6 +476,10 @@ def report_rows(data):
 def output_html(data, path, thresholds):
     rows = report_rows(data)
     data = dict(data, results=rows, limits=thresholds)
+    if not (data.get("hostPeakTime") or data.get("meshPeakTime")) and data.get("peakTime"):
+        legacy = peak_times(data)
+        if len(legacy) == 1:
+            data.update(legacy)
     text = (ASSETS / "ub_view.html").read_text(encoding="utf-8-sig")
 
     def inject(old, new):
@@ -300,18 +493,6 @@ def output_html(data, path, thresholds):
         f"<title>UB 带宽巡检 · {data['host']['ip']}</title>",
     )
     inject("<h1>UB 端口与卡占用</h1>", "<h1>UB 带宽与端口巡检</h1>")
-    marker = "    if(flag?.tip){"
-    inject(
-        marker,
-        """    if(title.startsWith('NPU ') && $('bw6').dataset.warnCards?.split(',').includes(title.slice(4))){
-      g.setAttribute('data-band-alert','1');
-      shape('circle',{cx:x-w/2+9,cy:y-h/2,r:9,fill:'#ba2535',stroke:'white'},g);
-      shape('text',{x:x-w/2+9,y:y-h/2+4,'text-anchor':'middle',fill:'white','font-weight':800,'font-size':12},g,'!');
-      shape('title',{},g,'该卡有带宽指标低于巡检线');
-    }
-"""
-        + marker,
-    )
     inject(
         "</style>", (ASSETS / "panel.css").read_text(encoding="utf-8") + "\n</style>"
     )
@@ -362,27 +543,39 @@ def cli():
         type=Path,
         default=repo
         if (repo / "npu_card_monitor.py").is_file()
-        else Path(r"D:\workspace\npu-detect"),
+        else next((p for p in (Path(r"D:\workspace\npu-detect"), Path(r"D:\workspace\NPUDetect"))
+                   if (p / "npu_card_monitor.py").is_file()), Path(r"D:\workspace\npu-detect")),
     )
     ap.add_argument("--out", type=Path)
     ap.add_argument(
         "--limits", help="Six utilization thresholds in percent, comma separated"
     )
     group = ap.add_mutually_exclusive_group()
+    group.add_argument("--observe", action="store_true",
+                       help="Read current traffic without synthetic load or cache writes")
+    group.add_argument("--topology-only", action="store_true",
+                       help="Live port inspection without historical peaks or cache writes")
     group.add_argument(
         "--offline", action="store_true", help="Use saved report data without SSH"
     )
     group.add_argument(
-        "--measure", action="store_true", help="Run active tests on idle cards"
+        "--measure", action="store_true", help="Run all six metrics and 28 bidirectional Mesh pairs on idle cards"
     )
-    ap.add_argument(
-        "--port-peaks",
-        action="store_true",
-        help="Also benchmark all 28 direct pairs when measuring",
-    )
+    group.add_argument("--mesh-only", action="store_true",
+                       help="Only measure 28 bidirectional Mesh pairs, retaining matching host results")
+    pair_mode = ap.add_mutually_exclusive_group()
+    pair_mode.add_argument("--port-peaks", action="store_true",
+                           help="Include all 28 direct pairs (already the default with --measure)")
+    pair_mode.add_argument("--skip-port-peaks", action="store_true",
+                           help="Only run the six main metrics with --measure, skipping pairwise copies")
+    ap.add_argument("--diagnose-external-drop", action="store_true",
+                    help="950PR only: permit isolated external UB lane warnings for on-node diagnostics")
     args = ap.parse_args()
-    if args.port_peaks and not args.measure:
-        ap.error("--port-peaks requires --measure")
+    if args.diagnose_external_drop and not (args.measure or args.mesh_only):
+        ap.error("--diagnose-external-drop requires --measure or --mesh-only")
+    if (args.port_peaks or args.skip_port_peaks) and not args.measure:
+        ap.error("--port-peaks and --skip-port-peaks require --measure")
+    with_ports = args.measure and not args.skip_port_peaks
     limits = (
         list(map(float, args.limits.split(",")))
         if args.limits
@@ -417,27 +610,49 @@ def cli():
         def scan():
             d = scan_host(monitor, host)
             if not d.get("cards"):
-                raise ValueError("拓扑采集失败，请检查 SSH、权限、机型和工具。")
+                raise ValueError(d.get("error") or "拓扑采集失败，请检查 SSH、权限、机型和工具。")
             d["host"] = label(host)
             check(d, host)
             return d
 
         data = scan()
+        if args.topology_only or args.observe:
+            clear_ports(data)
+            data["notice"] = "本次仅采集实时链路，未加载历史带宽，未启动主动压测。"
+            if args.observe:
+                observe(data, host, monitor)
+            output_html(data, path, limits)
+            return
         cached = None
-        if args.measure:
-            runs = measure(data, host, monitor, args.port_peaks)
+        if args.measure or args.mesh_only:
+            if cache.exists() and not with_ports:
+                previous = read(cache)
+                check(previous, host)
+                if fingerprint(data) == fingerprint(previous):
+                    restore(data, previous, "hostPeakTime" if args.mesh_only else "meshPeakTime")
+            prior_warning = diagnostic_warnings(data, args.diagnose_external_drop)
+            runs = measure(data, host, monitor, with_ports, args.diagnose_external_drop,
+                           mesh_only=args.mesh_only)
             latest = scan()
-            if fingerprint(latest) != fingerprint(data):
-                raise ValueError("测量期间拓扑发生变化，未写入。")
+            after_warning = diagnostic_warnings(latest, args.diagnose_external_drop)
+            if fingerprint(latest) != fingerprint(data) or prior_warning != after_warning:
+                raise ValueError("测量期间拓扑或告警发生变化，未写入。")
             clear_ports(latest)
             restore(latest, data)
             data = latest
-            if not args.port_peaks:
-                data["notice"] = "本次测量覆盖六个场景，未单独测量各 Mesh 端口。"
+            if args.mesh_only:
+                data["notice"] = "本次仅补测 28 对机内 Mesh，主机口和六项汇总沿用匹配的历史记录，缺失项标记未测。"
+            elif not with_ports:
+                data["notice"] = ("本次测量六项带宽，Mesh 单口使用历史记录。" if data.get("meshPeakTime")
+                                  else "本次测量六项带宽，未单独测量各 Mesh 端口。")
+            else:
+                data["notice"] = "本次测量六项带宽与 28 对机内 Mesh 单口峰值。"
             CACHE.mkdir(parents=True, exist_ok=True)
-            (CACHE / (id_ + "-runs.json")).write_text(
-                json.dumps(runs, allow_nan=False), encoding="utf-8"
-            )
+            if args.mesh_only or with_ports:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                write_mesh_csv(path.with_suffix(".csv"), mesh_records(data, runs))
+            suffix = "-mesh-runs.json" if args.mesh_only else "-runs.json"
+            (CACHE / (id_ + suffix)).write_text(json.dumps(runs, allow_nan=False), encoding="utf-8")
         elif cache.exists():
             cached = read(cache)
             check(cached, host)
