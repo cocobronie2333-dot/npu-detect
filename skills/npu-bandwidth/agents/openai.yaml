@@ -1,0 +1,4 @@
+interface:
+  display_name: "NPU 带宽巡检"
+  short_description: "指定昇腾服务器生成 UB 拓扑和六项带宽报告，标记低于阈值的卡和链路"
+  default_prompt: "用 $npu-bandwidth 为指定机器生成六项带宽巡检 HTML，列出低于阈值的场景和卡号。"
