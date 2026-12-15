@@ -1,4 +1,4 @@
-interface:
+﻿interface:
   display_name: "NPU 带宽巡检"
-  short_description: "950DT / 950PR 实线拓扑、六项带宽巡检与 28 对 Mesh 双向峰值"
-  default_prompt: "用 $npu-bandwidth 为指定机器生成拓扑报告，区分断链、降宽、带宽告警和未测项。主动实测时默认包含 28 对 Mesh。"
+  short_description: "Atlas 850E 单机与双机全量带宽巡检、16 卡集合通信校验与交互报告"
+  default_prompt: "用 $npu-bandwidth 为指定的一台或两台服务器自动完成适用的带宽测试、缺项检查及交互 HTML 报告。"

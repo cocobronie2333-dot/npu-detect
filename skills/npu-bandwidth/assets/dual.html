@@ -1,0 +1,1378 @@
+<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>UB 带宽与端口巡检 · Atlas 850E · A ↔ B</title><link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;color:#172d47;background:#f3f6fb;font-variant-numeric:tabular-nums}
+main{width:min(96%,2200px);margin:26px auto 40px}
+header{margin:0 2px 20px}
+.brand{font:bold 11px/2 "Segoe UI",sans-serif;letter-spacing:2px;color:#2256d3}
+h1{font-size:25px;letter-spacing:-.5px;margin:0}
+h2{font-size:17px;margin:0}
+button{font:inherit;font-weight:600;font-size:13px;border:1px solid #cdd8e9;background:#fff;color:#244369;padding:5px 10px;border-radius:7px;cursor:pointer}
+button:hover,button:focus-visible{border-color:#2256d3}
+button[aria-pressed=true]{background:#214eb2;border-color:#214eb2;color:#fff}
+#twins{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px;grid-template-areas:
+  'infoA infoB' 'benchA benchB' 'statsA statsB' 'alertA alertB' 'graph graph' 'portsA portsB' 'dieA dieB'}
+.panel{display:contents}
+.panel:first-child{--info:infoA;--bench:benchA;--stats:statsA;--alerts:alertA;--ports:portsA;--dies:dieA}
+.panel:nth-child(2){--info:infoB;--bench:benchB;--stats:statsB;--alerts:alertB;--ports:portsB;--dies:dieB}
+#graph{grid-area:graph;min-width:0;border:1px solid #dfe7f0;background:white}
+#map{overflow-x:auto;scroll-margin-top:50px}
+#map svg{width:100%;height:auto;display:block}
+.controls,.matrix-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 15px}
+#info,.matrix-head small{margin-right:auto;color:#465b74;font-size:13px}
+#inspectLink,#jump{font-weight:600;color:#2453b6;text-decoration:none;font-size:13px}
+#matrixBox{margin-top:16px;background:#fff;border:1px solid #dfe7f0;border-radius:14px;overflow:hidden}
+.matrix-head{justify-content:space-between;padding:14px 16px}
+.matrix-head small{margin:0}
+.table{overflow:auto}
+#portCompare{width:100%;white-space:nowrap}
+#matrixBox footer{border-top:1px solid #dfe7f0;font-size:12.5px;color:#536a84;padding:12px 18px}
+#reading{margin:10px 16px 0;line-height:1.6;background:#f6f9fe;color:#254569;padding:10px;font-size:13px}
+#jump{display:inline-block;margin:6px 16px 12px}
+#portCompare{font-variant-numeric:tabular-nums;text-align:center;border-collapse:separate;border-spacing:3px;min-width:1050px;padding:0 12px}
+#portCompare th,#portCompare td{border:0;padding:0 3px;height:32px;font-size:13px}
+#portCompare thead th{font-weight:600;background:#eff4fb}
+#portCompare td:has(button){padding:1px}
+#portCompare th[scope=row]{position:sticky;left:0;background:white;z-index:1}
+#portCompare .port-flag{font-size:11px;margin-left:5px;color:#ad4528}
+#portCompare .busy{color:#a2471d}
+#portCompare .idle{color:#09735e}
+#portCompare tr.selected th,#portCompare tr.selected td:not(:has(button)){color:#173e9b;background:#e9f1ff}
+#portCompare tr:nth-child(2n)>*{border-bottom:2px solid #e1e9f5}
+#portCompare button{width:100%;padding:4px;min-width:31px;border:1px solid transparent;font:bold 16px 'Segoe UI Symbol',sans-serif;border-radius:5px}
+#portCompare .UP{color:#09735e;background:#d8f5eb}
+#portCompare .DOWN{color:#ad4528;background:#ffebe3}
+#portCompare button[aria-pressed=true]{outline:2px solid #3754bc;outline-offset:0}
+#portCompare button:hover{border-color:#3754bc}
+#map{background:#fbfdff;border-block:1px solid #dce5f3}
+#map svg{min-width:1340px}
+#map [role=button],#map .cpu-branch,#map .edge-hit{cursor:pointer;outline:none}
+#map [role=button]:hover rect,#map [role=button]:focus-visible rect{stroke:#2253d0;stroke-width:2.1}
+#map .edge-hit:hover,#map .edge-hit:focus-visible{stroke:#2563eb;stroke-width:4;opacity:.9}
+#map .bw-flag:hover rect{stroke:#80132a}
+#map .link-fault:hover circle{stroke:#193c66}
+#map [data-port]:focus-visible rect{stroke-width:2.5}
+@media(max-width:980px){
+ main{margin-top:16px}
+ #twins{grid-template-columns:minmax(0,1fr);grid-template-areas:'infoA' 'benchA' 'statsA' 'infoB' 'benchB' 'statsB' 'alertA' 'alertB' 'graph' 'portsA' 'portsB' 'dieA' 'dieB'}
+ #info{flex-basis:100%}
+ .controls{gap:6px;padding:8px}
+ .controls button{font-size:12px;padding:5px 8px}
+}
+@media print{main{width:100%;margin:0}#map svg{min-width:0}.controls,#jump{display:none}#graph,#matrixBox{break-inside:avoid}#portCompare{min-width:0;padding:0;border-spacing:1px}#portCompare td,#portCompare th,#portCompare button{font-size:9px;min-width:0;padding:1px}*{print-color-adjust:exact}}
+</style></head><body>
+<main>
+<header><div class="brand">NPU DETECT &nbsp; / &nbsp; ATLAS 850E</div><h1>UB 带宽与端口巡检</h1><p id="commResult" style="margin:8px 0 0;font-size:14px;line-height:1.7;color:#455e7c"></p></header>
+<section id="twins" aria-label="两台服务器的带宽与端口详情">
+<div class="panel" role="region" aria-label="A 服务器 A"></div>
+<div class="panel" role="region" aria-label="B 服务器 B"></div>
+<section id="graph" aria-label="整机拓扑与跨机链路">
+<div class="controls"><span id="info" aria-live="polite"></span><button id="peakView">峰值带宽</button><button id="address">IP 地址</button><button id="port">Mesh 端口</button><button id="save">下载当前 SVG</button><a id="inspectLink" href="#twins">端口详情 ↓</a></div>
+<div id="map" aria-label="双机机内拓扑与跨机链路">
+<svg xmlns="http://www.w3.org/2000/svg" id="fabric" width="1768" height="552" viewBox="0 0 1768 552" role="group" aria-label="A 和 B 机内拓扑、出框 UB 和 NPU 以太网" font-family="Segoe UI, Microsoft YaHei, sans-serif">
+<defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="8" cy="8" r=".9" fill="#d5e1f1"/></pattern></defs>
+<rect width="1768" height="552" fill="#fbfdff"/><rect width="1768" height="552" fill="url(#dots)"/>
+<g fill="#223d63" font-size="16" font-weight="700">
+ <text x="18" y="29">服务器 A</text><text x="1206" y="29">服务器 B</text>
+</g>
+<g fill="#465f7c" font-size="13" text-anchor="end">
+ <text id="caption0" x="572" y="28"></text><text id="caption1" x="1760" y="28"></text>
+</g>
+<g transform="translate(0 40)">
+ <g id="host0" aria-label="A 机内拓扑"></g>
+ <g id="host1" transform="translate(1188 0)" aria-label="B 机内拓扑"></g>
+ <g id="crossings" text-anchor="middle">
+  <g id="ub-link">
+   <text id="ubState" x="884" y="105" font-size="14" font-weight="600"></text>
+
+  </g>
+  <g id="uboe-link">
+   <text x="884" y="247" fill="#91400e" font-size="15" font-weight="700">跨机 HCCL 带宽</text>
+   <text id="pairHint" x="884" y="268" fill="#405b77" font-size="13" font-weight="600"></text>
+   <g transform="translate(0 295)" data-direction="A → B">
+    <title>A → B · 选中卡对的 HCCL 实测带宽和 8 对并发总带宽</title>
+    <path d="M768 0H998" stroke="#d56813" stroke-width="2.6" fill="none"/>
+    <path d="M999 0l-13 -7v14Z" fill="#d56813"/>
+    <path d="M829 0H939" stroke="#fbfdff" stroke-width="25" fill="none"/>
+    <text x="884" y="5" font-size="16" font-weight="700" fill="#a64609"><tspan id="ab"></tspan><tspan font-size="13.5"> GB/s</tspan></text>
+    <text x="884" y="25" font-size="12.5" font-weight="600" fill="#78401c">8 对并发 <tspan id="totalA" font-weight="700"></tspan> GB/s</text>
+   </g>
+   <g transform="translate(0 354)" data-direction="B → A">
+    <title>B → A · 选中卡对的 HCCL 实测带宽和 8 对并发总带宽</title>
+    <path d="M1000 0H770" stroke="#d56813" stroke-width="2.6" fill="none"/>
+    <path d="M769 0l13 -7v14Z" fill="#d56813"/>
+    <path d="M829 0H939" stroke="#fbfdff" stroke-width="25" fill="none"/>
+    <text x="884" y="5" font-size="16" font-weight="700" fill="#a64609"><tspan id="ba"></tspan><tspan font-size="13.5"> GB/s</tspan></text>
+    <text x="884" y="25" font-size="12.5" font-weight="600" fill="#78401c">8 对并发 <tspan id="totalB" font-weight="700"></tspan> GB/s</text>
+   </g>
+   <text id="duplex" x="884" y="409" font-size="13" font-weight="600" fill="#405b77"></text>
+  </g>
+  <g id="portsA" transform="translate(696 0)">
+   <g role="button" data-side="0" data-port="1" tabindex="0" aria-label="A 机出框 UB，查看端口">
+
+    <rect x="-72" y="64" width="144" height="84" rx="9" fill="#f5f0ff" stroke="#9560cb" stroke-width="1.5"/>
+    <g fill="#622d9e">
+     <text y="87" font-size="14.5" font-weight="700">A · 出框 UB</text>
+     <text y="109" font-size="12.5" font-weight="600"></text>
+     <text y="131" font-size="12"></text>
+    </g>
+   </g>
+   <g role="button" data-side="0" data-port="18" tabindex="0" aria-label="A 机 NPU 以太网">
+
+    <rect x="-72" y="273" width="144" height="110" rx="9" fill="#fff5e9" stroke="#ea913f" stroke-width="1.5"/>
+    <g fill="#9a470d">
+     <text y="297" font-size="14" font-weight="700">A · NPU 以太网</text>
+     <text y="320" font-size="13" font-weight="600"></text>
+     <text y="343" font-size="12.5" font-weight="600"></text>
+     <text y="365" font-size="12"></text>
+    </g>
+   </g>
+  </g>
+  <g id="portsB" transform="translate(1072 0)">
+   <g role="button" data-side="1" data-port="1" tabindex="0" aria-label="B 机出框 UB，查看端口">
+
+    <rect x="-72" y="64" width="144" height="84" rx="9" fill="#f5f0ff" stroke="#9560cb" stroke-width="1.5"/>
+    <g fill="#622d9e">
+     <text y="87" font-size="14.5" font-weight="700">B · 出框 UB</text>
+     <text y="109" font-size="12.5" font-weight="600"></text>
+     <text y="131" font-size="12"></text>
+    </g>
+   </g>
+   <g role="button" data-side="1" data-port="18" tabindex="0" aria-label="B 机 NPU 以太网">
+
+    <rect x="-72" y="273" width="144" height="110" rx="9" fill="#fff5e9" stroke="#ea913f" stroke-width="1.5"/>
+    <g fill="#9a470d">
+     <text y="297" font-size="14" font-weight="700">B · NPU 以太网</text>
+     <text y="320" font-size="13" font-weight="600"></text>
+     <text y="343" font-size="12.5" font-weight="600"></text>
+     <text y="365" font-size="12"></text>
+    </g>
+   </g>
+  </g>
+ </g>
+</g>
+<g font-size="13" fill="#465b74" transform="translate(0 520)">
+ <path d="M20 0h21" stroke="#2863d3" stroke-width="3"/><text x="48" y="5">CPU 亲和性</text>
+ <path d="M162 0h21" stroke="#079775" stroke-width="3"/><text x="190" y="5">机内 Mesh</text>
+ <path d="M302 0h21" stroke="#8246c5" stroke-width="3"/><text x="330" y="5">出框 UB</text>
+ <path d="M415 0h21" stroke="#df6b17" stroke-width="3"/><text x="443" y="5">以太网</text>
+ <text x="530" y="5" fill="#bd1832" font-weight="600">! 带宽告警 · GB/s</text>
+ <text x="681" y="5" fill="#bd1832" font-weight="600">✕ 未连通</text>
+ <text x="1748" y="5" text-anchor="end">箭头指向接收端。HCCL 分方向测量，URMA 双向合计。— 表示无读数。</text>
+</g></svg></div>
+</section></section>
+
+<section id="matrixBox">
+<div class="matrix-head"><h2>逐卡端口矩阵</h2><small>✓ 已连通　✕ 未连通　? 未知</small></div>
+<div class="table"><table id="portCompare"><thead><tr><th rowspan="2">服务器 · 卡号</th><th rowspan="2">卡状态</th><th rowspan="2">利用率</th><th rowspan="2">HBM 空闲</th><th>主机</th><th colspan="8">Die 0 · 出框 UB</th><th>主机</th><th colspan="7">Die 1 · 机内 Mesh</th><th colspan="2">以太网</th></tr><tr id="portNames"></tr></thead><tbody id="combinedRows"></tbody></table></div>
+<div id="reading" aria-live="polite"></div><a id="jump" href="#twins">查看所选端口的双机详情 ↑</a>
+<footer>✓ 表示端口链路已连通，未接线时也会显示 ✕。估算空闲要求健康、利用率 ≤ 5%、HBM 空闲 ≥ 20%，且未发现占用进程。</footer>
+</section></main>
+<script>
+const pair = /*PAIR_DATA*/null;
+const data = pair.nodes;
+
+const pairTraffic = pair.traffic;
+const get=id=>document.getElementById(id),main=get('map')
+let sel=0,mode='peak'
+function showReadings(){
+ const t=pairTraffic[sel]
+ get('commResult').textContent=pair.summary
+ get('commResult').title=pair.times.length?'UTC · '+pair.times.join('，'):''
+ get('uboe-link').setAttribute('opacity',t.ha==='—'&&t.du==='—'?'0.65':'1')
+ get('totalA').textContent=pair.totalA
+ get('totalB').textContent=pair.totalB
+ const marks={UP:'✓',DOWN:'✕',UNKNOWN:'?'}
+ const counts=[]
+ for(const [n,suffix] of ['A','B'].entries()){
+   const card=pair.reports[n].cards[sel]
+   const conn=name=>card.links[name]||{}
+   const ub=Array.from({length:8},(_,i)=>conn('0/'+(1+i)))
+   const up=ub.filter(p=>p.status==='UP').length
+   const down=ub.filter(p=>p.status==='DOWN').length
+   counts.push(down)
+   const [u,e]=get('ports'+suffix).querySelectorAll('[role="button"]')
+   const us=u.querySelectorAll('text'),es=e.querySelectorAll('text')
+   us[1].textContent='0/1–8 · '+up+' UP / '+down+' DOWN'
+   const rates=[...new Set(ub.map(p=>p.capacity))]
+   us[2].textContent=rates.length===1&&rates[0]?'单口理论 '+rates[0]/8+' GB/s':'查看各口速率'
+   const active=data[n].cards[sel].port||(['1/8','1/9'].filter(k=>conn(k).status==='UP').length===1?['1/8','1/9'].find(k=>conn(k).status==='UP'):null)
+   e.dataset.port=active==='1/9'?'18':'17'
+   es[1].textContent=['1/8','1/9'].map(k=>k+' '+(marks[conn(k).status]||'?')).join(' · ')
+   es[2].textContent=active&&conn(active).speed?'协商 '+conn(active).speed+' Gbps':'查看端口'
+   es[3].textContent=active&&conn(active).speed?'单口理论 '+conn(active).speed/8+' GB/s':''
+ }
+ const blocked=counts.includes(8)
+ get('ubState').setAttribute('fill',blocked?'#b32039':'#673e96')
+ get('ubState').textContent=blocked?'✕ 出框 UB 未连通':'出框 UB · 路径未验证'
+
+ get('pairHint').textContent='NPU '+sel+'  ↔  NPU '+sel
+ get('ab').textContent=t.ha
+ get('ba').textContent=t.hb
+ get('duplex').textContent=t.du==='—'?'URMA 双向未测':'URMA 双向 '+t.du+' GB/s'
+ get('info').textContent='NPU '+sel+'　'+data[0].cards[sel].addr+' ↔ '+data[1].cards[sel].addr+'　·　点击卡片切换，点击连线查看端口'
+
+}
+function setView(next){
+ mode=next
+ for(const [id,value] of [['peakView','peak'],['port','port'],['address','address']])get(id).setAttribute('aria-pressed',String(mode===value))
+ panels.forEach(p=>p.refresh())
+}
+for(const [id,value] of [['peakView','peak'],['port','port'],['address','address']])get(id).onclick=()=>setView(value)
+get('save').onclick=()=>{
+ const xml=new XMLSerializer().serializeToString(get('fabric'))
+ const url=URL.createObjectURL(new Blob([xml],{type:'image/svg+xml;charset=utf-8'}))
+ const a=document.createElement('a');a.href=url;a.download='Atlas850E-A-B-npu'+sel+'-'+mode+'.svg';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)
+}
+
+for(const panel of document.querySelectorAll('#crossings [data-port]')){
+ panel.onclick=()=>{syncPort(sel,+panel.dataset.port);panels[+panel.dataset.side].reveal()}
+ panel.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();panel.onclick()}}
+}
+get('inspectLink').onclick=e=>{e.preventDefault();panels[0].reveal()}
+
+</script>
+<template id="module"><style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:host{font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;color:#172d47;background:#f3f6fb;--dim:#536a84;--line:#dfe7f0;--up:#09735e;--down:#ad4528;--accent:#2256d3}
+body{margin:0}
+main{width:min(1120px,96%);margin:26px auto 40px}
+header,.line,.tools,.legend,.stat,.key{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.line,.stat{justify-content:space-between}
+header{margin:0 2px 20px}
+h1,h2,p{margin:0}
+h1{font-size:25px;letter-spacing:-.5px}
+h2{font-size:18px;overflow-wrap:anywhere}
+.brand{font:bold 11px/2 "Segoe UI",sans-serif;letter-spacing:2px;color:var(--accent)}
+button,select{color:inherit;background:white;border:1px solid #ced9e6;border-radius:8px;font:inherit;padding:8px 14px;cursor:pointer}
+button:focus-visible,select:focus-visible{outline:3px solid #2563eb;outline-offset:2px}
+button:hover{border-color:#5275b0}
+button:disabled{cursor:wait;opacity:.6}
+select{max-width:min(360px,91vw)}
+#query{background:var(--accent);border-color:var(--accent);font-weight:600;color:white}
+small,.muted,.legend,#note{font-size:13px;color:var(--dim)}
+#note{padding:13px 18px;background:#e7eefb;border-radius:10px;margin-bottom:12px}
+#note.error{color:#9e3e1e;background:#ffede4}
+.sheet{background:white;border:1px solid var(--line);border-radius:16px;box-shadow:0 6px 24px #163c7009;overflow:hidden}
+.intro{padding:18px 23px;border-bottom:1px solid var(--line)}
+#meta{margin-top:4px}
+.time{text-align:right;font-variant-numeric:tabular-nums}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:18px 22px}
+.box{border:1px solid var(--line);border-radius:11px;padding:12px 15px}
+.stat{font-size:13px;gap:4px}
+.value{font-weight:700;font-size:28px;line-height:1.6;font-variant-numeric:tabular-nums}
+.value span{font-size:16px;font-weight:400;color:var(--dim)}
+.track{display:flex;height:5px;border-radius:6px;overflow:hidden;margin:5px 0 9px;background:#dce2eb}
+.u{background:#16a085}.d{background:#e37c52}.i{background:#4375df}
+.box small{display:block;font-size:12px}
+.sub{padding:0 23px 12px}
+.sub b{font-size:15px}
+.legend{gap:14px;font:600 12px "Segoe UI",sans-serif}
+.key{gap:6px}
+.key:before{content:"";width:10px;height:10px;background:var(--dot);border-radius:3px}
+.scroll{overflow:auto;padding:0 18px 8px}
+table{border-collapse:separate;border-spacing:4px;width:100%;min-width:864px;text-align:center;font-variant-numeric:tabular-nums}
+th{font-size:12px;font-weight:600;color:var(--dim);padding:3px}
+thead tr:first-child th{background:#eef3f9;border-radius:6px;padding:7px 4px}
+tr>:first-child{position:sticky;left:0;background:white;z-index:1;white-space:nowrap;color:#1f3552}
+td{font-size:13px;padding:0}
+.pt{min-width:30px;padding:0;height:29px;width:100%;font:700 13px/1 monospace;border:1px solid transparent;border-radius:5px;color:#586578;background:#e8edf4}
+.pt.UP{background:#d8f5eb;color:var(--up)}
+.pt.DOWN{background:#ffebe3;color:var(--down)}
+.pt:hover,.pt[aria-pressed=true]{outline:2px solid #365eaa;outline-offset:0}
+tr:hover td:not(:has(button)){background:#f4f7fb}
+td:nth-child(14),thead tr:nth-child(2) th:nth-child(10){padding-left:6px}
+td:last-child{padding-left:6px}
+.idle{color:var(--up)}
+.busy{color:var(--down)}
+.other{color:var(--dim)}
+#detail{background:#f4f7fc;margin:0 22px 16px;padding:10px 14px;font-size:13px;border-radius:8px;color:#34557b}
+footer{padding:13px 23px;border-top:1px solid var(--line);font-size:12px;color:var(--dim)}
+#export{font-size:13px;padding:6px 12px}
+@container(max-width:760px){
+main{margin-top:12px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:12px}
+.box{padding:9px}.value{font-size:23px}.stat,.box small{font-size:11px}.sub,.intro,footer{padding:12px}
+.scroll{padding:0 7px 8px}#detail{margin:0 12px 10px}.time{text-align:left}.tools{gap:7px}h1{font-size:21px}
+}
+.die-view{margin:0 22px 20px;padding:17px 18px 12px;color:#e5edf7;background:#10161f;border:1px solid #293748;border-radius:15px;--edge:#354251;--mint:#73e2b7;--fade:#a3b2c5}
+.die-head{display:flex;align-items:center;justify-content:space-between;gap:9px 15px;flex-wrap:wrap}
+.die-head strong{font-size:16px}
+.die-head small{display:block;color:var(--fade);font-size:12px}
+#npu-tabs{display:flex;gap:4px;flex-wrap:wrap}
+#npu-tabs button{background:#1d2734;border:1px solid var(--edge);color:#c3cddd;font:600 13px/1.5 Consolas,monospace;padding:6px 10px;border-radius:6px}
+#npu-tabs button[aria-pressed=true]{background:var(--mint);border-color:var(--mint);color:#0b352a}
+#npu-tabs button:hover{border-color:var(--mint)}
+.package{display:grid;grid-template-columns:1fr 38px 1fr;margin:15px 0 9px;border:1px solid #516074;background:#181f29;border-radius:14px;padding:13px}
+.die{display:grid;grid-template-columns:110px 1fr;gap:10px}
+.die:last-child{grid-template-columns:1fr 110px}
+.die:last-child .rail{order:2}
+.die-name{grid-column:1/-1;display:flex;gap:12px;align-items:center;justify-content:space-between;padding:0 3px;color:#f2f7ff;font-size:15px}
+.die-name span{font:12px/1.4 Consolas,monospace;color:#c3d1de}
+.rail{display:grid;gap:5px;padding:6px;border:1px solid #456663;background:#15282c;border-radius:9px}
+.rail h3{text-align:center;color:#d5efe7;font:700 12px/21px "Segoe UI",sans-serif;letter-spacing:1.4px;margin:0}
+.socket{display:flex;align-items:center;justify-content:space-between;padding:0 7px;min-height:30px;gap:4px;background:#344151;border:1px solid #54667b;border-radius:5px;color:#d1dbe6;font:600 13px Consolas,monospace}
+.socket span,.pt{font:700 17px/1 "Segoe UI Symbol",sans-serif}
+.die-name .tally{display:flex;gap:14px}
+.tally b{font:600 14px "Segoe UI Symbol",sans-serif}
+.tally .UP{color:#89f7c4}.tally .DOWN{color:#ffac95}
+.socket.UP{color:#89f7c4;background:#103b34;border-color:#2d8568}
+.socket.DOWN{color:#ffac95;background:#412929;border-color:#8f4943}
+.socket:hover,.socket[aria-pressed=true]{outline:2px solid white;outline-offset:0}
+.die-body{display:grid;grid-template-rows:28px 19px 1fr 19px 28px;gap:4px;min-width:0}
+.mem-pair{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+.module,.mem-pair span{display:grid;place-items:center;text-align:center;border:1px solid var(--edge);background:#1b222d;color:var(--fade);border-radius:4px;font:600 11px/1.2 "Segoe UI",sans-serif}
+.silicon{display:grid;grid-template-columns:1fr 48px;gap:6px;background:#11161e;border-radius:7px;padding:5px}
+.die:last-child .silicon{grid-template-columns:48px 1fr}
+.die:last-child .array{order:2}
+.array{display:grid;grid-template-rows:20px 1fr 20px;gap:4px;align-content:stretch;min-width:0}
+.ai{display:grid;grid-template-rows:auto 1fr auto;gap:10px;padding:8px 10px;background:#1d3032;border:1.5px solid #72caab;border-radius:7px;text-align:center;color:#eaf9f4}
+.ai b{font:600 15px "Segoe UI",sans-serif}
+.ai small{font-size:11px;color:#aacfca}
+.cores{display:grid;grid-template-columns:repeat(6,1fr);grid-template-rows:repeat(3,1fr);gap:5px}
+.cores i{border:1.5px solid #66c9a6;border-radius:4px;background:#213a3b}
+.aux{display:grid;grid-template-rows:48px 1fr 48px;gap:6px}
+.aux .module:nth-child(2){writing-mode:vertical-rl;letter-spacing:2px}
+.bridge{display:flex;flex-direction:column;align-items:center;justify-content:space-around;color:#c5b6fa;font:600 11px/1.5 Consolas,monospace}
+.bridge span{text-align:center;width:100%}
+.bridge span:after{content:"";display:block;height:6px;background:repeating-linear-gradient(#9884cd 0 2px,transparent 2px 4px)}
+#chip-info{font-size:13px;line-height:1.7;color:#c3d3e5;min-height:22px}
+#matrix tr.selected th{background:#dfedff;color:#184bb2;border-radius:5px}
+@container(min-width:761px){.stats{grid-template-columns:repeat(5,1fr);gap:9px}.box{padding:9px 12px}}
+@container(max-width:960px){
+  .package{grid-template-columns:1fr 1fr;gap:14px;padding:10px}.bridge{display:none}
+  .die,.die:last-child{grid-template-columns:96px 1fr;gap:5px}.die:last-child{grid-template-columns:1fr 96px}
+  .socket{padding:0 4px;font-size:12px}.rail{padding:4px}
+  .silicon,.die:last-child .silicon{grid-template-columns:1fr}.aux{display:none}.mem-pair span{font-size:10px}
+}
+@container(max-width:760px){
+  .die-view{margin:0 10px 12px;padding:11px}.package{grid-template-columns:1fr;gap:7px}
+  .bridge{display:block;text-align:center}.bridge span:after,.bridge span+span{display:none}
+  #npu-tabs button{padding:6px 8px}.stats .box:first-child{grid-column:1/-1}
+  .die-name span{font-size:11px}.socket{min-height:32px}.cores{gap:3px}.ai{padding:7px 5px}
+}
+.topology{margin:0 22px 18px;border-radius:14px;border:1px solid var(--line);overflow:hidden}
+.top-title{padding:13px 17px;background:#f6f9fd;border-bottom:1px solid var(--line)}
+.top-title b{font-size:16px}
+.top-body{display:grid;grid-template-columns:minmax(0,1fr) 316px}
+.diagram{min-width:0;display:flex;flex-direction:column;justify-content:center;background:radial-gradient(#d6e2ef 0.75px,transparent .85px) 0 0/14px 14px,#fbfdff}
+#map{width:100%;display:block;min-width:575px}
+#map [role=button]{cursor:pointer;outline:none}
+#map [role=button]:hover rect,#map [role=button]:focus-visible rect{stroke:#2563eb;stroke-width:2.5}
+.map-key{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:12px;color:#465b74;padding:5px 16px 12px}
+ .map-key span:before{content:'';display:inline-block;vertical-align:middle;width:18px;margin-right:5px;border-top:3px solid var(--key)}
+.map-key b{font-size:12px;font-weight:600}
+.map-key .cross{color:#bd1832}
+.map-key .slow,.fault-line .slow{color:#805000;background:#fff4c6;border:1px solid #dfad27;border-radius:5px;padding:2px 6px}
+#map .width-tag:hover rect,#map .width-tag:focus-visible rect{stroke:#815400;stroke-width:2}
+#map .cpu-branch{cursor:pointer}
+#map .cpu-branch.bw-low:hover{stroke:#a91635}
+#map .bw-flag:hover rect,#map .bw-flag:focus-visible rect{stroke:#80132a;stroke-width:2}
+#host-alerts{display:flex;flex-wrap:wrap;gap:6px;padding:6px 12px 4px;align-items:center}
+#host-alerts:empty{display:none}
+#host-alerts button{background:#fff5f5;color:#9c1833;border:1px solid #f1c0ca;font-size:12px;line-height:1.6;padding:3px 8px;border-radius:6px;text-align:left;white-space:normal}
+#host-alerts button[aria-pressed=true],#host-alerts button:hover{border-color:#c41d3c;background:#ffe4e9;color:#8a102b}
+#host-alerts button strong{font-weight:700}
+#host-alerts small{color:#475a74;font-size:12px}
+#map .cpu-branch:hover{stroke:#1244b4;stroke-width:4}
+.inspector{border-left:1px solid var(--line);padding:15px 16px}
+.inspector select{font-size:13px;font-weight:600;padding:5px 8px}
+#port-choices{display:grid;grid-template-columns:repeat(9,1fr);gap:3px;margin:12px 0}
+#port-choices button{font-size:11px;min-width:0;height:27px;font-family:Consolas,monospace}
+#port-head{font-size:15px;margin:8px 0}
+#port-facts{display:grid;grid-template-columns:78px 1fr;gap:5px 8px;font-size:13px;margin:10px 0}
+#port-facts dt{color:var(--dim)}#port-facts dd{margin:0;font-weight:600}
+#port-tip{font-size:12px;color:var(--dim);line-height:1.65}
+#peer-go{padding:5px 10px;background:#eef5ff;color:#1e51ac;border-color:#c9defd;font-size:13px;margin-top:10px}
+.top-foot{font-size:12px;color:var(--dim);padding:10px 16px;border-top:1px solid var(--line);background:#fafcfe}
+@container(max-width:970px){.top-body{grid-template-columns:1fr}.inspector{border:0;border-top:1px solid var(--line)}#map{max-width:700px;margin:auto}.topology{margin:0 10px 12px}}
+@container(max-width:620px){.inspector{padding:12px 8px}#map{min-width:0}.map-key{gap:6px;padding:6px;font-size:11px}.map-key span:before{width:10px}.top-title{padding:10px}#port-choices{gap:2px}}
+.fault-line{display:flex;align-items:center;gap:6px 16px;flex-wrap:wrap;padding:9px 16px;background:#fff7eb;border-bottom:1px solid #f9ddbe;font-size:13px;color:#92410e}
+.fault-line.critical{color:#a12828;background:#fff2f1;border-color:#ffc5bf}
+.fault-line.ok{background:#edf9f4;color:#087258;border-color:#ccebdc}
+.map-controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 12px 2px}
+.map-controls small{font-size:12px;font-weight:600;color:#405b77}
+.map-controls button{font-size:12px;padding:5px 9px;border-radius:6px}
+.map-controls button[aria-pressed=true]{color:white;border-color:#214eb2;background:#214eb2}
+.rates{border:1px solid #d5e4f5;background:#f4f8ff;border-radius:9px;margin:8px 0 10px;padding:8px 10px}
+.rate-row{display:flex;justify-content:space-between;align-items:center;font-size:12px;gap:6px;color:#4b6380;line-height:1.8}
+.rate-row b{font-size:13px;color:#123e83;font-variant-numeric:tabular-nums}
+.rate-row:last-child{padding-top:3px;margin-top:4px;border-top:1px solid #d6e4f3}
+#map .critical rect{stroke:#cc2438;stroke-width:2.5}
+#map [data-down]:not(.critical) rect{stroke:#ce621b;stroke-width:1.65}
+#map g[role=button]:hover rect,#map g[role=button]:focus-visible rect{stroke:#2253d0;stroke-width:2.5}
+#map .link-fault:hover circle,#map .link-fault:focus-visible circle{stroke:#193c66;stroke-width:2.5}
+.fault-line button{font:inherit;color:inherit;font-weight:650;background:white;padding:3px 8px;border:1px solid #dfb48a;border-radius:5px;cursor:pointer}
+.fault-line button:hover,.fault-line button:focus-visible{border-color:currentColor;text-decoration:underline}
+#npu-tabs button[data-down]{box-shadow:inset 0 -3px #ff974f}
+#npu-tabs button.critical{box-shadow:inset 0 -4px #ff4552}
+#matrix .port-flag{display:inline-block;font:700 11px "Segoe UI Symbol",sans-serif;margin-left:4px;padding:1px 4px;border-radius:4px;background:#ffefd8;color:#94400c}
+#matrix .port-flag.critical{background:#be1c33;color:white}
+#map .edge-hit{cursor:pointer;outline:none}
+#map .edge-hit:hover,#map .edge-hit:focus-visible{stroke:#2563eb;stroke-width:4;opacity:.9}
+@container(max-width:620px){.fault-line{padding:8px 10px;font-size:12px}.map-controls{padding:8px}.map-controls small{font-size:11px}}
+#report .intro{padding:10px 18px;gap:5px}
+#report .intro #meta{margin-top:0}
+#bw6{padding:10px 18px 8px;border-bottom:1px solid var(--line);--ok:#087962;--alarm:#ad2130;--pale:#ffece9;--badge:#ebf7f3;--tone:var(--ok);font-variant-numeric:tabular-nums}
+#bw6[data-state=alert]{--tone:var(--alarm);--badge:#fff2ef}
+#bw6[data-state=pending]{--tone:#695421;--badge:#fff9e8}
+.b-top,.b-title,.b-tools,.b-summary,.b-foot,.b-span{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.b-top,.b-foot{justify-content:space-between}
+.b-top{margin-bottom:7px}
+.b-title h2{font-size:16px}
+.b-badge,.b-result{font-size:12px;padding:2px 8px;border-radius:5px}
+.b-badge,.b-summary{color:var(--tone);background:var(--badge)}
+#bw6 small{font-size:12px}
+.b-tools button{font-size:12px;padding:4px 10px}
+.b-summary{border-left:3px solid var(--tone);border-radius:3px 6px 6px 3px;padding:5px 10px;font-size:12px;line-height:1.55;gap:4px}
+.b-summary p{font-weight:600}
+.b-summary small{width:100%}
+.b-grid{margin:8px 0 5px;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.b-row,.b-mrow,.b-compact{display:grid;align-items:center;text-align:center;font-size:13px;line-height:1.35;padding:3px 6px;border-top:1px solid #e8eef6;min-height:33px;white-space:nowrap}
+.b-row{grid-template-columns:114px repeat(8,minmax(0,1fr)) 80px 61px 70px 62px 68px}
+.b-row>:first-child,.b-compact>:first-child{text-align:left;padding-left:6px}
+.b-head{font-size:12px;font-weight:600;background:#f3f7fc;border:0;color:#4e627b}
+.b-rank{font-weight:600;color:#2557a8;font-size:12px;border:1px solid transparent;line-height:1.5;padding:3px 0;border-radius:5px}
+.b-rank:not(.b-hit){background:transparent}
+.b-rank:hover,.b-rank:focus-visible{border-color:#7a9dd3;background:#e3efff;color:#194ba7}
+.b-cell{padding:4px 0;margin:0 2px;border-radius:4px;font-weight:500;color:#284568}
+.b-cell.b-missing{color:#79889b}
+.b-cell.b-hit,.b-hit{background:#ffe4de;color:var(--alarm);font-weight:700}
+.b-span{grid-column:2/10;justify-content:center;gap:5px;color:var(--dim);font-size:12px}
+.b-span button{padding:1px 5px}
+.b-num,.b-row.b-head>:nth-child(10){border-left:1px solid #d7e1ef}
+.b-num{font-size:14px;color:#142c53}
+.b-cap,.b-cut{color:var(--dim)}
+.b-pct{font-weight:600}
+.b-result{background:#e6f7f1;color:var(--ok);justify-self:center;line-height:1.5}
+.b-warn{background:#fff7f6}
+.b-warn .b-num,.b-warn .b-pct,.b-warn .b-rank{color:var(--alarm)}
+.b-warn .b-result{background:#ffe4df;color:var(--alarm)}
+.b-none .b-result{background:#edf1f7;color:var(--dim)}
+.b-small{display:none}
+.b-foot{gap:3px}
+.b-detail summary{cursor:pointer;color:#2457be;font-weight:600;width:fit-content;font-size:12px}
+.b-detail[open]{width:100%}
+.b-meta,.b-note{font-size:12px;line-height:1.7;color:var(--dim);margin:6px 0}
+.b-settings{display:grid;grid-template-columns:repeat(3,1fr);gap:10px 18px;padding:14px;border:1px solid var(--line);border-radius:10px;background:#f6f9ff;margin-bottom:10px}
+.b-settings strong,.b-settings small{grid-column:1/-1}
+.b-settings label{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:13px}
+.b-settings input{width:68px;padding:7px 4px;border:1px solid #b9cbe6;border-radius:6px;font:inherit}
+.b-settings .b-tools{grid-column:1/-1}
+.b-save{color:white;background:#2256d3}
+@container(max-width:1060px){
+.b-row{grid-template-columns:103px repeat(8,minmax(0,1fr)) 70px 49px 60px 52px 58px;font-size:12px;padding-inline:3px}
+.b-num{font-size:13px}.b-rank{font-size:11px}.b-result{padding-inline:5px}
+}
+@container(max-width:890px){
+.b-wide{display:none}.b-small{display:block}
+.b-mrow{grid-template-columns:repeat(5,1fr);min-height:30px}
+.b-compact{grid-template-columns:1.6fr 1.2fr .84fr 1fr .8fr .9fr;min-height:30px}
+.b-compact.b-head{border-top:1px solid var(--line)}
+.b-settings{grid-template-columns:repeat(2,1fr)}
+.b-label{font-size:12px}
+}
+@container(max-width:600px){
+#bw6,#report .intro{padding:9px}
+.b-settings{grid-template-columns:1fr}.b-tools small,.b-title small{display:none}
+.b-mrow,.b-compact{padding:2px;font-size:12px}
+.b-mrow.b-head,.b-compact.b-head,.b-result,.b-label{font-size:11px}
+.b-compact>:first-child{padding-left:2px}.b-compact{grid-template-columns:1.58fr 1.17fr .8fr .94fr .71fr .96fr}
+.b-num{font-size:12px}.b-result{padding:2px 3px}
+.b-rank{padding:4px 0}
+}
+@container(max-width:370px){
+.b-compact,.b-compact .b-label,.b-compact .b-result,.b-compact .b-num,.b-mrow.b-head{font-size:10px}
+.b-compact .b-result{padding:1px}
+}
+:host{color:#172d47;font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;--dim:#536a84;--line:#dfe7f0;--up:#09735e;--down:#ad4528;--accent:#2256d3}
+#report{display:contents}
+#report>.intro{background:#f2f6ff;border-radius:14px 14px 0 0;padding:13px 16px}
+#report>.intro h2{color:#2646a4;font-size:18px}
+#meta,.time{font-size:12px}
+#bw6{min-width:0;padding:13px 14px}
+.b-note{line-height:1.6}
+.b-meta,.b-summary{line-height:1.6}
+.b-note summary,.faults summary{cursor:pointer;font-weight:600;padding:6px 0}
+.b-note summary{color:#86541e}
+.faults summary{background:#fff6e9;color:#994e13;font-size:13px;padding:9px 14px}
+.fault-line{max-height:220px;overflow:auto;gap:6px}
+.fault-line button{font-size:12px}
+.stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:14px}
+.stats .box:first-child{grid-column:auto}
+.box{padding:8px 10px}
+.value{font-size:23px;line-height:1.35}
+.topology{margin:0 12px 14px;scroll-margin-top:76px}
+.top-body{grid-template-columns:minmax(0,1fr)}
+.inspector{border:none;border-top:1px solid var(--line)}
+#map{min-width:0;max-width:850px;margin:auto}
+#port-choices{grid-template-columns:repeat(10,minmax(0,1fr));gap:5px}
+#port-choices button:nth-child(10){grid-column:1}
+#port-facts{grid-template-columns:78px minmax(0,1fr) 76px minmax(0,1fr);gap:9px 6px}
+#port-facts dd{overflow-wrap:anywhere}
+.die-view{margin:0 12px 14px;padding:13px}
+#npu-tabs button{padding:5px 8px}
+.die-head{gap:8px}
+.die-name .tally{gap:6px}
+.die:first-child .rail{align-content:start}
+.package{padding:8px;gap:6px;grid-template-columns:minmax(0,1fr) 27px minmax(0,1fr)}
+.die,.die:last-child{grid-template-columns:76px minmax(0,1fr);gap:6px}
+.die:last-child{grid-template-columns:minmax(0,1fr) 76px}
+.bridge{display:flex}
+.socket{padding:0 4px}
+.rail{padding:4px}
+.b-rank.chosen{color:#153b9d;background:#dceaff}
+@container(max-width:760px){.stats{padding:10px}.box{padding:7px}.stat{font-size:12px}.box small{font-size:11px}.time{text-align:left}.intro{gap:8px}.die-view{padding:9px}.die:last-child .silicon,.silicon{grid-template-columns:minmax(0,1fr)}.aux{display:none}.die-body .mem-pair span{font-size:9px}.topology{margin:0 8px 12px}}
+@container(max-width:570px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.package{grid-template-columns:minmax(0,1fr)}.bridge{display:block}#port-facts{grid-template-columns:75px 1fr}#port-choices{gap:2px}.die-view{margin:0 6px 12px}}
+@media print{.topology,.die-view,.stats,#bw6{break-inside:avoid}.die-view{print-color-adjust:exact}}
+.die{grid-template-rows:26px 1fr}.topology{overflow:visible}.top-title{border-radius:13px 13px 0 0}.top-foot:last-child{border-radius:0 0 13px 13px}.sheet{overflow:visible}
+@container(min-width:632px){.die .silicon{grid-template-columns:minmax(0,1fr) 36px}.die:last-child .silicon{grid-template-columns:36px minmax(0,1fr)}.aux{display:grid}.aux .module{font-size:9px}.ai{padding:6px 4px}.ai small{font-size:10px}.cores{gap:3px}}
+@container(max-width:620px){.b-tools small,.b-title small{display:none}.top-title{font-size:13px}.b-settings{grid-template-columns:1fr}#port-choices button{font-size:10px}}
+@container(max-width:400px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.box{padding:5px}.value{font-size:20px}#port-choices button{font-size:9px}.topology{margin-inline:4px}}
+
+.sheet>.block{min-width:0;container-type:inline-size;background:white;border-inline:1px solid var(--line)}
+.identity{grid-area:var(--info);border-top:1px solid var(--line);border-radius:15px 15px 0 0;overflow:hidden}
+.identity .intro{border:0;padding:13px 18px}
+.identity h2{color:#172d47}
+.checks{grid-area:var(--bench);border-block:1px solid var(--line)}
+.checks #bw6{border-bottom:0}
+.metrics{grid-area:var(--stats)}
+.links{grid-area:var(--alerts)}
+.links .topology,.ports .topology{margin:0;border-radius:0;border:0}
+.links .topology{border-top:1px solid var(--line)}
+.links .top-title{border-radius:0}
+.links #host-alerts{padding:9px 12px}
+.ports{grid-area:var(--ports);border-bottom:1px solid var(--line);border-radius:0 0 14px 14px}
+.ports .inspector{border:0}
+.dies{grid-area:var(--dies);margin-top:16px;border:1px solid var(--line);border-radius:14px}
+.dies .die-view{margin:0;border:none}
+#report .block{overflow-wrap:anywhere}
+@container(min-width:658px) and (max-width:890px){
+.b-wide{display:block}.b-small{display:none}
+.b-row{grid-template-columns:78px repeat(8,minmax(0,1fr)) 60px 39px 48px 42px 48px;font-size:12px;padding-inline:2px}
+.b-row>:first-child{padding-left:3px}.b-num{font-size:12px}.b-row .b-label,.b-row .b-rank,.b-span,.b-result,.b-row.b-head{font-size:11px}
+.b-result{padding:2px 4px}.b-row .b-cell{margin:0 1px}
+}
+@container(min-width:745px) and (max-width:900px){
+.metrics .stats{padding:12px;gap:6px}.metrics .box{padding:8px 6px}.metrics .stat,.metrics .stat small{font-size:11px}.metrics .box>small{font-size:10.5px}.metrics .value{font-size:21px}
+}
+@container(min-width:745px){.metrics .stats{grid-template-columns:repeat(6,minmax(0,1fr));gap:7px}.metrics .box small{font-size:11px}}
+@container(max-width:540px){.identity .intro{padding:10px}.identity h2{font-size:16px}}
+@media(max-width:980px){.metrics{border-bottom:1px solid var(--line);margin-bottom:10px}.ports{margin-bottom:10px}}
+</style><p id="note" role="status">正在读取机器列表…</p>
+<section id="report" class="sheet" hidden>
+<div class="block identity">
+<div class="intro line">
+<div><h2 id="name"></h2><p id="meta" class="muted"></p></div>
+<div class="time muted"><div id="stamp"></div><div>端口状态来自 hccn_tool</div></div>
+</div>
+</div>
+<div class="block checks">
+<section id="bw6" aria-label="六项带宽巡检"></section>
+</div>
+<div class="block metrics">
+<div class="stats" id="stats"></div>
+</div>
+<div class="block links"><section class="topology" aria-label="整机拓扑">
+  <div class="line top-title"><b>机内链路与端口</b><small id="map-summary"></small></div>
+  <details class="faults"><summary>未连通端口定位</summary><div id="fault-line" class="fault-line" aria-live="polite"></div></details>
+      <div id="host-alerts" aria-label="各卡主机传输告警"></div></section></div>
+<div class="block ports"><section class="topology" aria-label="端口详情"><div class="top-body">
+
+    <aside class="inspector">
+      <div class="line"><b>端口详情</b><select id="inspect-card" aria-label="端口详情选择 NPU"></select></div>
+      <div id="port-choices" role="group" aria-label="选择端口"></div>
+      <div id="port-head" class="line"></div>
+      <div class="rates" id="rates"></div>
+      <dl id="port-facts"></dl>
+      <p id="port-tip"></p>
+      <button id="peer-go" hidden>查看对端</button>
+    </aside>
+  </div>
+  <div class="top-foot" id="peak-note"></div>
+  <div class="top-foot" id="map-source"></div>
+</section></div>
+<div class="block dies">
+<section class="die-view" aria-label="双 Die 端口图">
+  <div class="die-head">
+    <div><strong id="chip-title"></strong><small>功能分区示意 · 端口按编号排列，位置不代表实际布线</small></div>
+    <div id="npu-tabs" role="group" aria-label="切换 NPU"></div>
+  </div>
+  <div class="package">
+    <div class="die" id="die0"></div>
+    <div class="bridge" aria-hidden="true"><span>D2D</span><span>D2D</span></div>
+    <div class="die" id="die1"></div>
+  </div>
+  <div id="chip-info" aria-live="polite"></div>
+</section>
+</div>
+<template id="die-layout">
+  <div class="die-name"><b></b><span></span></div>
+  <div class="rail"><h3>端口</h3></div>
+  <div class="die-body" aria-hidden="true">
+    <div class="mem-pair"><span>Global Memory</span><span>Global Memory</span></div>
+    <div class="module">Memory Interface</div>
+    <div class="silicon">
+      <div class="array">
+        <div class="module">L2 Cache</div>
+        <div class="ai"><b>AI Core</b><div class="cores"></div><small>18 个 AI 子系统</small></div>
+        <div class="module">L2 Cache</div>
+      </div>
+      <div class="aux"><div class="module">Linx816<br>CPU</div><div class="module">STARS</div><div class="module">Linx816<br>CPU</div></div>
+    </div>
+    <div class="module">Memory Interface</div>
+    <div class="mem-pair"><span>Global Memory</span><span>Global Memory</span></div>
+  </div>
+</template>
+<div hidden><table><thead><tr id="ports"></tr></thead><tbody id="matrix"></tbody></table><div id="detail"></div></div></section></template>
+<script>
+const reports = pair.reports;
+function buildPanel(root,snapshot,index){
+const $ = id => root.getElementById(id);
+const names = ['主机 UB','出框 UB','机内 Mesh','NPU 以太网']
+const labels = Array.from({length:19},(_,i)=>i<9?'0/'+i:'1/'+(i-9))
+const portGroup = i=>i===0||i===9?0:i<9?1:i<17?2:3
+for(const c of snapshot.cards)c.ports=labels.map(p=>c.links[p]?.status||'UNKNOWN')
+const hostName=h=>data[index].source||h.name||h.ip;
+const percent = v=>v==null?'—':v+'%';
+let current, hosts;
+function add(parent,tag,txt,cls=''){
+  const el=document.createElement(tag);
+  el.textContent=txt;
+  el.className=cls;
+  parent.append(el);
+  return el;
+}
+function message(text,err=false){
+  $('note').hidden=!text;
+  $('note').className=err?'error':'';
+  $('note').textContent=text;
+}
+const symbol={UP:'✓',DOWN:'✕',UNKNOWN:'?'};
+const linkText={UP:'✓ 已连通',DOWN:'✕ 未连通',UNKNOWN:'? 未知'};
+function metric(title,kind,items,primary,secondary,color){
+  const count=k=>items.filter(x=>x===k).length;
+  const n=count(primary),m=count(secondary),unknown=items.length-n-m;
+  const box=add($('stats'),'div','','box');
+  const heading=add(box,'div','','stat');
+  add(heading,'b',title); add(heading,'small',linkText[kind]||kind);
+  const value=add(box,'div',n,'value');
+  add(value,'span',' / '+items.length);
+  const track=add(box,'div','','track');
+  for(const [size,cls] of [[n,color],[m,'d']]) add(track,'span','',cls).style.width=100*size/items.length+'%';
+  add(box,'small',kind==='UP'?'✕ 未连通 '+m+' · 未知 '+unknown:m+' 有进程 · '+unknown+' 其他');
+}
+let inspected=0;
+const byId=id=>current.cards.find(c=>c.id===id);
+function meshPairs(){
+  const pairs=[];
+  for(const c of current.cards){
+    for(const [port,[peer,other]] of Object.entries(c.peers||{})){
+      const b=byId(peer);
+      if(!b||c.id>=peer) continue;
+      const ends=[c.ports[labels.indexOf(port)],b.ports[labels.indexOf(other)]];
+      const status=ends.includes('DOWN')?'DOWN':ends.every(v=>v==='UP')?'UP':'UNKNOWN';
+      pairs.push({a:c.id,b:peer,port,other,status});
+    }
+  }
+  return pairs;
+}
+function faults(card,pairs){
+  const down=labels.filter((_,i)=>card.ports[i]==='DOWN');
+  const mesh=pairs.filter(e=>e.status==='DOWN'&&(e.a===card.id||e.b===card.id));
+  const critical=!!mesh.length||card.ports.some((s,i)=>s==='DOWN'&&[0,2].includes(portGroup(i)));
+  const tips=down.length?'未连通 '+down.join('、'):'';
+  const remote=mesh.filter(e=>!down.includes(e.a===card.id?e.port:e.other));
+  return {down,critical,tip:[tips,remote.length?'另有 '+remote.length+' 条 Mesh 对端未连通':''].filter(Boolean).join(' · ')};
+}
+function reducedPorts(card){
+  return labels.filter((p,k)=>{
+    const v=card.links?.[p];
+    return portGroup(k)===1 && v?.status==='UP' && v.speed>0 && v.speed<v.capacity && v.width!==v.maxWidth;
+  });
+}
+function alertSummary(card,pairs){
+  const area=$('fault-line');if(area.childElementCount)return;
+  const failures=current.cards.map(c=>[c.id,faults(c,pairs)]);
+  const hot=failures.filter(([,f])=>f.critical).map(([id])=>id);
+  const n=failures.filter(([,f])=>f.down.length).length;
+  const unknown=current.cards.flatMap(c=>c.ports).filter(s=>s==='UNKNOWN').length;
+  area.replaceChildren();
+  area.className='fault-line'+(hot.length?' critical':n||unknown?'':' ok');
+  add(area,'b',hot.length?'优先检查 NPU '+hot.join('、'):n?n+' 张卡有未连通端口':unknown?'存在未确认端口':'全部端口已连通');
+  for(const [id,f] of failures){
+    for(const port of f.down){
+      const k=labels.indexOf(port), name=['主机口','出框 UB','机内 Mesh','NPU 以太网'][portGroup(k)];
+      const btn=add(area,'button','NPU '+id+' · '+name+' '+port+' 未连通');
+      btn.title='定位到 NPU '+id+' 的 '+port+' 端口';
+      btn.onclick=()=>showChip(byId(id),k);
+    }
+  }
+  if(unknown) add(area,'span',unknown+' 个端口未知');
+  for(const c of current.cards){
+    const reduced=reducedPorts(c);
+    if(!reduced.length)continue;
+    const btn=add(area,'button','NPU '+c.id+' · '+reduced.join('、')+' 降宽','slow');
+    btn.onclick=()=>showChip(c,labels.indexOf(reduced[0]));
+  }
+  add(area,'span','点击端口定位链路。红色感叹号表示带宽低于巡检线。');
+}
+const capText=info=>info?.capacity?info.capacity/8+' GB/s':'—';
+function rate(info,dir){
+  if(info?.status==='DOWN') return '— 未连通';
+  const value=info?.['peak'+dir];
+  if(!Number.isFinite(value)) return '未测';
+  return value>0?(value/1000).toFixed(2)+' GB/s':'未测得';
+}
+function pairRate(info){
+  if(info?.status==='DOWN') return '✕ 未连通';
+  const parts=['TX','RX'].map(dir=>rate(info,dir).replace(' GB/s',''));
+  return parts[0].startsWith('未')&&parts[0]===parts[1]?parts[0]:parts.join(' / ');
+}
+function bandwidthBox(info,status){
+  const box=$('rates');
+  box.replaceChildren();
+  for(const [title,value] of [
+    ['实测发送峰值 TX',status==='DOWN'?'— 未连通':rate(info,'TX')],
+    ['实测接收峰值 RX',status==='DOWN'?'— 未连通':rate(info,'RX')],
+    ['单向理论带宽',capText(info)]
+  ]){
+    const row=add(box,'div','','rate-row');
+    add(row,'span',title);add(row,'b',value);
+  }
+}
+function drawMap(card,i){
+  const svg=get('host'+index),cards=current.cards,pairs=meshPairs(),bandwidthMode=mode==='peak';
+  const active=card.id, target=card.peers?.[labels[i]]?.[0];
+  alertSummary(card,pairs);
+  get('caption'+index).textContent='NPU '+active+(bandwidthMode?' 本端峰值 TX / RX（GB/s）':mode==='port'?' 本端口 ↔ 对端口':' · NPU IPv4 地址')
+  const narrow=false
+  const positions=
+    [[206,152],[304,77],[424,77],[522,152],[522,300],[424,375],[304,375],[206,300]];
+  // Use the observed affinity, including a reversed or interleaved rank order.
+  const sockets=[...new Set(cards.flatMap(c=>c.sockets||[]))];
+  const groups=sockets.map(id=>cards.filter(c=>c.sockets?.length===1&&c.sockets[0]===id));
+  const order=groups.length===2&&groups.every(g=>g.length===4)?groups.flat():cards;
+  const points=[];
+  order.forEach((c,j)=>points[c.id]=positions[j]);
+  const hostType=[...new Set(cards.map(c=>c.hostLink||'?'))].join(' / ');
+  $('map-summary').textContent='CPU ↔ NPU · '+hostType+'　|　'+
+    (pairs.length?'Mesh 两端连通 '+pairs.filter(e=>e.status==='UP').length+' / '+pairs.length+' 对':'机内对端未确认');
+  svg.replaceChildren();
+  function shape(tag,attrs,parent=svg,text){
+    const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for(const [key,value] of Object.entries(attrs)) el.setAttribute(key,value);
+    if(text!=null) el.textContent=text;
+    parent.append(el);
+    return el;
+  }
+  function wire(path,color,width){
+    return shape('path',{d:path,fill:'none',stroke:color,'stroke-width':width,'stroke-linejoin':'round','stroke-linecap':'round'});
+  }
+  const breaks=[], flags=[];
+  const alerts=$('host-alerts');
+  alerts.replaceChildren();
+  for(const c of cards){
+    for(const a of hostWarnings[c.id]||[]){
+      const btn=add(alerts,'button','');
+      btn.setAttribute('aria-pressed',String(c.id===active));
+      add(btn,'strong','Rank '+c.id+' · '+a.name+' ');
+      add(btn,'span',a.value+' < '+a.limit+' GB/s');
+      btn.title=a.tip;
+      btn.onclick=()=>showChip(c,0);
+    }
+  }
+  if(alerts.childElementCount)add(alerts,'small','箭头指向数据接收端，红色标记表示低于巡检线。');
+  function markBreak(x,y,color,text,open){
+    const g=shape('g',{transform:'translate('+x+' '+y+')',class:'link-fault',tabindex:0,role:'button','aria-label':text});
+    shape('title',{},g,text+' · 点击查看端口');
+    shape('circle',{r:12,fill:color,stroke:'#fff','stroke-width':2.5},g);
+    shape('path',{d:'M -4.5 -4.5 L 4.5 4.5 M 4.5 -4.5 L -4.5 4.5',fill:'none',stroke:'white','stroke-width':2.9,'stroke-linecap':'round'},g);
+    g.onclick=open;
+    g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open()}};
+  }
+  function node(x,y,w,title,sub,mode,fn,third,flag){
+    const [bg,border,fg]={
+      selected:['#184eca','#174bc5','#fff'],peer:['#d6f7ec','#079772','#00674e'],
+      npu:['#fff','#afc2d7','#244569'],cpu:['#edf3ff','#9aaee1','#2c579f'],
+      ub:['#f5f0ff','#9560cb','#622d9e'],eth:['#fff5e9','#ea913f','#9a470d'],
+      net:['#fff8f3','#e7b59e','#974122'],unknown:['#f3f6fa','#b7c6d6','#536a84']
+    }[mode];
+    const g=shape('g',{'aria-label':title+' '+sub,role:fn?'button':'group'});
+    if(fn){
+      g.setAttribute('tabindex','0');
+      g.onclick=fn;
+      g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();fn()}};
+    }
+    const h=third?60:48;
+    shape('rect',{x:x-w/2,y:y-h/2,width:w,height:h,rx:9,fill:bg,stroke:border,'stroke-width':1.4},g);
+    const lines=third?[[title,-10,13,700],[sub,6,11.5,600],[third,22,11,500]]:[[title,-3,14,700],[sub,14,12,500]];
+    for(const [label,dy,size,weight] of lines)
+      shape('text',{x,y:y+dy,'text-anchor':'middle',fill:fg,'font-size':size,'font-weight':weight},g,label);
+    if(title.startsWith('NPU ') && $('bw6').dataset.warnCards?.split(',').includes(title.slice(4))){
+      g.setAttribute('data-band-alert','1');
+      shape('circle',{cx:x-w/2+9,cy:y-h/2,r:9,fill:'#ba2535',stroke:'white'},g);
+      shape('text',{x:x-w/2+9,y:y-h/2+4,'text-anchor':'middle',fill:'white','font-weight':800,'font-size':12},g,'!');
+      shape('title',{},g,'该卡有带宽指标低于巡检线');
+    }
+    if(flag?.tip){
+      g.dataset.down=flag.down.length;
+      g.querySelector('rect').setAttribute('stroke',flag.critical?'#cc2438':'#ce621b')
+      g.querySelector('rect').setAttribute('stroke-width',flag.critical?'2.5':'1.65')
+      g.dataset.card=title.slice(4)
+      g.setAttribute('aria-pressed',String(mode==='selected'))
+      g.classList.toggle('critical',flag.critical);
+      shape('title',{},g,title+' · '+flag.tip);
+      g.setAttribute('aria-label',title+' '+sub+' '+flag.tip);
+    }
+  }
+  // One affinity bus per socket. It represents placement, not CPU port wiring.
+  const cpus=sockets.slice(0,2).map((id,n)=>({id,x:narrow?195:78,y:narrow?(n?524:34):(n?346:106),bus:narrow?(n?478:80):(n?438:14)}));
+  const tint={cpu:'#2863d3',ub:'#8246c5',eth:'#df6b17',down:'#c41939'};
+  for(const cpu of cpus){
+    const members=cards.filter(c=>c.sockets?.includes(cpu.id));
+    if(!members.length)continue;
+    const xs=members.map(c=>points[c.id][0]);
+    const first=Math.min(...xs),last=Math.max(...xs);
+    const on=members.some(c=>c.id===active);
+    const path=narrow?'M 195 '+cpu.y+' V '+cpu.bus+' M '+first+' '+cpu.bus+' H '+last:
+      'M 78 '+cpu.y+' H 154 V '+cpu.bus+' H '+last;
+    const bus=wire(path,on?'#4072d4':'#779be1',on?2.6:2);
+    bus.dataset.socket=cpu.id;
+    for(const c of members){
+      const [cx,cy]=points[c.id],selected=c.id===active;
+      const warnings=hostWarnings[c.id]||[],alarm=warnings[0];
+      const branch=wire('M '+cx+' '+cpu.bus+' V '+cy,alarm?'#c62143':selected?tint.cpu:'#83a4e2',alarm?(selected?4.5:3):selected?3.8:2);
+      branch.setAttribute('class','cpu-branch');
+      branch.dataset.rank=c.id;
+      branch.dataset.socket=cpu.id;
+      branch.onclick=()=>showChip(c,0);
+      const tip=warnings.map(a=>a.tip).join(' · ');
+      shape('title',{},branch,tip||'NPU '+c.id+' 亲和 CPU '+cpu.id+' · 逻辑核 '+c.affinity);
+      shape('circle',{cx,cy:cpu.bus,r:selected?4:3,fill:alarm?'#c62143':selected?tint.cpu:'#688fd6'});
+      if(alarm){
+        branch.classList.add('bw-low');
+        const sign=cpu.bus<cy?-1:1,dir=alarm.toHost?sign:-sign;
+        const outer=Math.abs(cpu.bus-cy)>100;
+        const py=outer?cy+sign*(narrow?84:76):cy+sign*42;
+        const px=outer&&!narrow?cx-18:cx;
+        flags.push(()=>{
+          const g=shape('g',{class:'bw-flag',role:'button',tabindex:0,'data-rank':c.id,'aria-label':tip});
+          shape('title',{},g,tip+' · 点击选中该卡');
+          const fill=selected?'#b31436':'#fff1f3',ink=selected?'white':'#aa1534';
+          if(outer){
+            shape('rect',{x:px-27,y:py-17,width:54,height:34,rx:6,fill,stroke:'#c62143','stroke-width':1.4},g);
+            shape('text',{x:px,y:py-3,'text-anchor':'middle',fill:ink,'font-size':10.5,'font-weight':700},g,alarm.toHost?'D2H':'H2D');
+            shape('text',{x:px,y:py+11,'text-anchor':'middle',fill:ink,'font-size':12,'font-weight':750},g,alarm.value);
+          }else{
+            shape('circle',{cx,cy:py,r:8,fill:'#b31436',stroke:'white'},g);
+            shape('text',{x:cx,y:py+4,'text-anchor':'middle',fill:'white','font-weight':700},g,'!');
+          }
+          if(outer&&warnings.every(a=>a.toHost===alarm.toHost)){
+            const y0=py+dir*34;
+            shape('path',{d:'M '+(cx-6)+' '+(y0-5*dir)+' L '+cx+' '+(y0+5*dir)+' L '+(cx+6)+' '+(y0-5*dir)+' Z',fill:'#c62143'},g);
+          }
+          g.onclick=branch.onclick;
+          g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();g.onclick()}};
+        });
+      }
+    }
+  }
+  const [x,y]=points[active],upper=y<(narrow?280:226);
+  const reduced=reducedPorts(card);
+  const nets=[{group:1,p:1,y:106,title:'出框 UB'},{group:3,p:18,y:328,title:'NPU 以太网'}];
+  for(const net of nets){
+    const ub=net.group===1;
+    const failed=labels.filter((_,k)=>portGroup(k)===net.group&&card.ports[k]==='DOWN');
+    const direct=ub===upper;
+    const lane=upper?(direct?26:36):(direct?426:416)
+    const endX=index?-44:624
+    const elbow=index?(direct?-32:-12):(direct?612:592)
+    const lead=x+((direct===Boolean(index))?24:13)
+    const path='M '+lead+' '+y+' V '+lane+' H '+elbow+' V '+net.y+' H '+endX
+    const under=wire(path,'#fbfdff',5.5)
+    under.setAttribute('pointer-events','none')
+    const edge=wire(path,ub?tint.ub:tint.eth,2.5)
+    edge.dataset.external=ub?'ub':'eth'
+    const port=ub?(failed[0]||reduced[0]||labels[net.p]):(data[index].cards[active].port||'1/8')
+    const msg='NPU '+active+' · '+net.title
+    edge.style.cursor='pointer'
+    edge.onclick=()=>{selectPort(card,labels.indexOf(port));panels[index].reveal()}
+    shape('title',{},edge,msg+' · '+(ub?failed.join('、')+' 未连通':port+' '+(card.links[port]?.status||'?')))
+    let markY=direct?60:176
+    if(failed.length&&(ub||!card.ports.slice(17).includes('UP')))breaks.push([elbow,markY,tint.down,msg+' '+failed.join('、')+' 未连通',edge.onclick]);
+    if(ub&&reduced.length){
+      if(failed.length)markY=narrow?559:upper?165:202;
+      const info=card.links[reduced.includes(labels[i])?labels[i]:reduced[0]];
+      const same=reduced.every(p=>card.links[p].speed===info.speed);
+      const title=reduced.length>2?reduced.length+' 个端口降宽':reduced.join('、')+' 降宽';
+      const rate=same?'每口 '+info.speed/8+' GB/s':'点击逐口查看';
+      const g=shape('g',{class:'width-tag',role:'button',tabindex:0,transform:'translate('+endX+' '+markY+')','aria-label':msg+' '+title+' · '+rate});
+      shape('title',{},g,title+' · '+info.capacity+' → '+info.speed+' Gbps · 点击切换端口');
+      shape('rect',{x:-65,y:-18,width:130,height:36,rx:7,stroke:'#d5a21c',fill:'#fff3bb'},g);
+      for(const [line,dy] of [[title,-3],[rate,11]])shape('text',{x:0,y:dy,'text-anchor':'middle',fill:'#734505','font-size':11,'font-weight':700},g,line);
+      g.onclick=()=>selectPort(card,labels.indexOf(reduced[(reduced.indexOf(labels[i])+1)%reduced.length]));
+      g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();g.onclick()}};
+    }
+  }
+  const priority=e=>e.a===active||e.b===active?(e.a===target||e.b===target?2:1):0;
+  for(const e of pairs.sort((a,b)=>(a.status==='DOWN'?3:priority(a))-(b.status==='DOWN'?3:priority(b)))){
+    const [ax,ay]=points[e.a], [bx,by]=points[e.b], rank=priority(e);
+    const color=e.status==='DOWN'?'#cf1738':e.status==='UNKNOWN'?'#94a3b8':rank===2?'#047256':rank?'#19a780':'#c2e2d9';
+    const d='M '+ax+' '+ay+' L '+bx+' '+by;
+    wire(d,color,e.status==='DOWN'?4:[1.2,2.3,4.5][rank]);
+    const src=byId(e.b===active?e.b:e.a), port=e.b===active?e.other:e.port;
+    const reading=src.links?.[port];
+    if(e.status==='DOWN'){
+      const a=byId(e.a),fromA=a.ports[labels.indexOf(e.port)]==='DOWN';
+      const text='NPU '+e.a+' '+e.port+' ↔ NPU '+e.b+' '+e.other+' 未连通';
+      breaks.push([(ax+bx)/2,(ay+by)/2,'#bf1531',text,()=>showChip(fromA?a:byId(e.b),labels.indexOf(fromA?e.port:e.other))]);
+    }
+    const line=wire(d,'transparent',9);
+    line.setAttribute('class','edge-hit');
+    line.onclick=()=>showChip(src,labels.indexOf(port));
+    shape('title',{},line,'NPU '+e.a+' · '+e.port+' ↔ NPU '+e.b+' · '+e.other+'　'+linkText[e.status]+
+      '\nNPU '+src.id+' 峰值 TX '+rate(reading,'TX')+' · RX '+rate(reading,'RX')+' · 理论 '+capText(reading));
+  }
+  for(const cpu of cpus){
+    const affinities=[...new Set(cards.filter(c=>c.sockets?.includes(cpu.id)).map(c=>c.affinity))];
+    node(cpu.x,cpu.y,136,'CPU '+cpu.id,affinities.length===1&&affinities[0].length<14?'逻辑核 '+affinities[0]:'CPU 亲和组','cpu');
+  }
+  if(!cpus.length) node(narrow?185:80,narrow?33:84,136,'CPU · '+hostType,'亲和性未知','unknown');
+  for(const c of cards){
+    const [cx,cy]=points[c.id];
+    const label=c.id===active?'当前卡':card.peers?Object.entries(card.peers).find(([,pair])=>pair[0]===c.id)?.[0]:null;
+    const desc=label&&c.id!==active?label+' ↔ '+card.peers[label][1]:(label||'对端未知');
+    const reading=c.id!==active&&label?card.links?.[label]:null;
+    const display=mode==='address'?data[index].cards[c.id].addr:bandwidthMode?(c.id===active?'当前卡 · '+labels[i]:reading?pairRate(reading):'未采集'):desc;
+    const third=bandwidthMode?(c.id===active?linkText[c.ports[i]]:reading?'理论 '+capText(reading):'—'):null;
+    node(cx,cy,narrow?92:98,'NPU '+c.id,display,c.id===active?'selected':c.id===target?'peer':'npu',()=>{
+      showChip(c,18);
+      get('host'+index).querySelector('[data-card="'+c.id+'"]')?.focus({preventScroll:true});
+    },third,faults(c,pairs));
+  }
+  for(const drawFlag of flags)drawFlag();
+  for(const args of breaks)markBreak(...args);
+  $('map-source').textContent=(pairs.length?'对端来自驱动 atlas_850_1.json，已核对卡号与 UB 拓扑。点击连线查看该端口。':'未获得匹配的驱动拓扑，未绘制机内连线。')+
+    ' CPU 分支表示亲和关系。红色分支标示该卡与主机之间的带宽告警，未定位到具体物理端口。紫线和橙线仅示意所选卡的外部路径。';
+}
+function inspectPort(card,i){
+  inspected=i;
+  const name=labels[i], info=card.links?.[name]||{}, group=portGroup(i), status=card.ports[i];
+  const peer=card.peers?.[name], dest=peer&&byId(peer[0]);
+  $('inspect-card').value=String(card.id);
+  const buttons=$('port-choices');
+  if(buttons.dataset.id!==String(card.id)){
+    buttons.replaceChildren();
+    buttons.dataset.id=card.id;
+    card.ports.forEach((s,n)=>{
+      const btn=add(buttons,'button',labels[n],'pt choice '+s);
+      bindPort(btn,card,n);
+    });
+  }
+  const head=$('port-head'), facts=$('port-facts');
+  head.replaceChildren(); facts.replaceChildren();
+  add(head,'b','NPU '+card.id+' · '+name);
+  add(head,'b',linkText[status],status==='UP'?'idle':status==='DOWN'?'busy':'other');
+  function fact(key,value){add(facts,'dt',key);add(facts,'dd',value)}
+  fact('用途',['0 号口 · 对端待确认','原生 UB 出框','机内 Mesh · 直连','参数面 · 以太网'][group]);
+  fact('介质',[info.kind,({Electrical:'电口',Optical:'光口'})[info.media]].filter(Boolean).join(' · ')||'未知');
+  bandwidthBox(info,status);
+  fact('协商速率',info.speed?info.speed+' Gbps'+(info.width?' · '+info.width:''):status==='DOWN'?'— 未连通':'未获取');
+  fact('端口能力',info.capacity?info.capacity+' Gbps':'未获取');
+  fact('对端',dest?'NPU '+dest.id+' · '+peer[1]+'　'+linkText[dest.ports[labels.indexOf(peer[1])]]:'未确认');
+  fact('主机互联',card.hostLink||'未获取');
+  fact('CPU 亲和',card.affinity||'未获取');
+  fact('NPU 地址',data[index].cards[card.id].addr)
+  if(name===data[index].cards[card.id].port){
+    const measured=pairTraffic[card.id]
+    fact('跨机发送',(index?measured.hb:measured.ha)+' GB/s')
+    fact('跨机接收',(index?measured.ha:measured.hb)+' GB/s')
+    fact('测试对端',data[1-index].cards[card.id].addr)
+  }
+  const note=name===data[index].cards[card.id].port?'跨机数值是同编号 NPU 之间的端到端收发带宽。':status==='DOWN'?'端口未连通。':reducedPorts(card).includes(name)?
+    '端口降宽 · '+info.maxWidth+' → '+info.width+'，'+info.capacity+' → '+info.speed+' Gbps，单向理论上限 '+info.speed/8+' GB/s。':info.peakTX===0&&info.peakRX===0?'主机拷贝期间该口未观察到流量，无法确定峰值。':
+    Number.isFinite(info.peakTX)?(group===0?'主机拷贝实测，TX 为卡到主机，RX 为主机到卡。物理对端未确认。':'Mesh 压测取本端单口峰值，非整卡拷贝吞吐。'):'没有匹配的压测记录。';
+  $('port-tip').textContent=note;
+  const go=$('peer-go');
+  go.hidden=!dest;
+  if(dest){
+    go.textContent='跳转至 NPU '+dest.id+' · '+peer[1]+' →';
+    go.onclick=()=>showChip(dest,labels.indexOf(peer[1]));
+  }
+  drawMap(card,i);
+}
+function selectPort(card,i){
+  inspectPort(card,i);
+  const status=card.ports[i], group=portGroup(i);
+  const title='NPU '+card.id+' · '+labels[i]+' · '+names[group]+' · '+linkText[status];
+  const tips=['两个 Die 的 0 号口单独统计，未确认对端。',
+    '原生 UB 出框互联，实际通信取决于选路和对端。',
+    '机内 NPU 直连，端口号不代表对端 NPU 编号。','NPU 以太网，链路状态不能证明集合通信通过。'];
+  const peer=card.peers?.[labels[i]], speed=card.links?.[labels[i]]?.speed;
+  const text=title+(speed?' · 协商 '+speed+' Gbps':'')+'　'+(status==='UNKNOWN'?'未取得有效读数，请检查工具及权限。':
+    peer?'驱动拓扑对端　NPU '+peer[0]+' · '+peer[1]:tips[group]);
+  $('chip-info').textContent=$('detail').textContent=text;
+  root.querySelectorAll('.socket,.pt').forEach(el=>el.setAttribute('aria-pressed',
+    String(el.dataset.target===card.id+'-'+i)));
+  syncPort(card.id,i);
+}
+function bindPort(button,card,i,fromMatrix=false){
+  button.dataset.target=card.id+'-'+i;
+  button.title='NPU '+card.id+' · '+labels[i]+' · '+names[portGroup(i)]+' · '+linkText[card.ports[i]];
+  button.setAttribute('aria-label',button.title);
+  button.setAttribute('aria-pressed','false');
+  button.onclick=()=>{
+    if(fromMatrix && selectedId!==card.id) showChip(card,i);
+    else selectPort(card,i);
+  };
+}
+let selectedId;
+function showChip(card,i=inspected){
+  selectedId=card.id;
+  $('chip-title').textContent=(index?'B':'A')+' · NPU '+card.id+'  /  双 Die 端口图';
+  for(const b of root.querySelectorAll('.b-rank'))b.classList.toggle('chosen',+b.dataset.rank===card.id);
+  for(const tab of $('npu-tabs').children) tab.setAttribute('aria-pressed',String(+tab.dataset.id===card.id));
+  for(const row of $('matrix').children) row.classList.toggle('selected',+row.dataset.id===card.id);
+  for(const die of [0,1]){
+    const view=$('die'+die);
+    view.replaceChildren($('die-layout').content.cloneNode(true));
+    const states=card.ports.slice(die*9,die?19:9);
+    const count=s=>states.filter(v=>v===s).length;
+    view.querySelector('b').textContent='Die '+die;
+    const tally=view.querySelector('.die-name span');
+    tally.className='tally';
+    for(const s of ['UP','DOWN','UNKNOWN']){
+      if(s==='UNKNOWN'&&!count(s)) continue;
+      add(tally,'b',symbol[s]+' '+count(s),s).title=linkText[s];
+    }
+    const cores=view.querySelector('.cores');
+    for(let n=0;n<18;n++) add(cores,'i','');
+    const rail=view.querySelector('.rail');
+    states.forEach((s,p)=>{
+      const i=die*9+p;
+      const btn=add(rail,'button',labels[i],'socket '+s);
+      add(btn,'span',symbol[s]);
+      bindPort(btn,card,i);
+    });
+  }
+  selectPort(card,i);
+}
+// Only per-rank host metrics can be shown on an individual CPU branch.
+let hostWarnings={};
+function buildBench(data){
+  const root=$('bw6'),rows=data.results;
+  root.replaceChildren();
+  const valid=x=>Number.isFinite(x);
+  const rate=x=>valid(x)?x.toFixed(2):'—';
+  const when=x=>x?new Date(x).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'}):'未测';
+  const top=add(root,'div','','b-top');
+  const title=add(top,'div','','b-title');
+  add(title,'h2','带宽巡检');
+  const badge=add(title,'b','','b-badge');
+  const controls=add(top,'div','','b-tools');
+  add(title,'small','GB/s · 8 Rank');
+  const moments=rows.map(r=>r.at).filter(Boolean).sort();
+  if(moments.length)add(controls,'small',when(moments.at(-1))+' 北京时间');
+  const toggle=add(controls,'button','设置阈值');
+  const form=add(root,'form','','b-settings');
+  form.hidden=true;
+  add(form,'strong','利用率告警线 (%)');
+  const inputs=rows.map((r,i)=>{
+    const label=add(form,'label',r.name);
+    const n=add(label,'input','');
+    Object.assign(n,{type:'number',min:0,max:100,step:'any',required:true,value:data.limits[i]});
+    return n;
+  });
+  const tools=add(form,'div','','b-tools');
+  add(tools,'button','应用到本页','b-save').type='submit';
+  const reset=add(tools,'button','恢复默认值');
+  reset.type='button';
+  add(form,'small','阈值仅应用于本机。重新打开文件会恢复默认值。');
+  const warning=add(root,'div','','b-summary');
+  warning.setAttribute('aria-live','polite');
+  const grid=add(root,'div','','b-grid');
+  const foot=add(root,'div','','b-foot');
+  const details=add(foot,'details','','b-detail');
+  add(details,'summary','测量口径与各轮数据');
+  const meta=add(details,'div','','b-meta');
+  add(meta,'p','本次测试 Rank 0–7 对应同编号的逻辑 NPU。单卡汇总取各卡最低峰值，并发汇总取整机吞吐。阈值为自定义利用率，使用未舍入的数值判定。红色 ! 标示低于阈值的卡。');
+  [0,1,2,3,5].forEach(i=>{
+    const r=rows[i],rounds=data.bench?.[({2:'H2D',3:'D2H',5:'all64'})[i]]?.totals;
+    add(meta,'p',r.name+'　'+when(r.at)+(rounds?'　各轮 '+rounds.map(rate).join(' / ')+' GB/s':''));
+  });
+  add(meta,'p','单卡取 0/0 端口的 200 ms 峰值读数，H2D 为 RX，D2H 为 TX。每卡均参与告警判断。');
+  add(meta,'p','8 卡并发使用共同计时区间，取三轮整机吞吐均值。最慢卡取每卡三轮均值中的最小值。');
+  add(meta,'p','AlltoAll 每个对端 64 MiB，取三轮最佳跨卡有效吞吐，仅计发送，排除本卡。理论带宽按 56 个单向端口求和。');
+  add(foot,'small','单卡汇总取最低值 · 并发汇总为整机值 · 点击 Rank 查看拓扑');
+  if(data.notice)add(root,'div',data.notice,'b-note');
+  if(data.diagnostic)add(root,'div',data.diagnostic,'b-note');
+  if(data.observation){
+    const {ports,finished}=data.observation;
+    const box=add(root,'details','','b-detail');
+    box.open=true;
+    add(box,'summary','业务流量快照 · '+when(finished)+' 北京时间 · 200 ms 窗口峰值，单位 MB/s');
+    const list=add(box,'div','','b-meta');
+    const describe=v=>v?'TX '+rate(v.TX)+' / RX '+rate(v.RX):'未取得';
+    add(list,'p','每卡单独展示主机端口与机内 Mesh 最忙端口。按端口 TX、RX 中的较大值选取，不参与带宽告警判定。');
+    for(const c of data.cards){
+      const sample=p=>ports[c.id+':'+p];
+      const mesh=Array.from({length:7},(_,i)=>'1/'+(i+1)).filter(p=>sample(p));
+      const peak=p=>Math.max(sample(p).TX,sample(p).RX);
+      mesh.sort((a,b)=>peak(b)-peak(a));
+      const row=add(list,'details','');
+      add(row,'summary','NPU '+c.id+'　0/0 '+describe(sample('0/0'))+'　1/0 '+describe(sample('1/0'))+
+          (mesh.length?'　Mesh '+mesh[0]+' '+describe(sample(mesh[0])):'　Mesh 未取得'));
+      for(const p of mesh)add(row,'p',p+'　'+describe(sample(p)));
+    }
+  }
+  const issues=[];
+  for(const c of data.cards){
+    const affected=[];
+    for(const [p,v] of Object.entries(c.links)){
+      if(v.status==='DOWN')affected.push(v.kind+' '+p+' DOWN');
+      else if(v.speed && v.speed<v.capacity)
+        affected.push(p+' '+v.capacity+' → '+v.speed+' Gbps'+(v.maxWidth?' ('+v.maxWidth+' → '+v.width+')':''));
+    }
+    if(c.health!=='OK'||affected.length)
+      issues.push('NPU '+c.id+' · '+[c.health!=='OK'?[c.health,...new Set(c.errors||[])].join(' '):'',...affected].filter(Boolean).join('，'));
+  }
+  if(issues.length){const alerts=add(root,'details','','b-note');add(alerts,'summary','端口与健康告警 · '+issues.length+' 张卡');for(const issue of issues)add(alerts,'p',issue)}
+  if(data.chip==='Ascend950PR')add(root,'div','950PR 使用端口标称速率折算，主机侧按每卡 0/0 单口计算。告警线为自定义巡检参考，未做厂商验收标定。','b-note');
+  let thresholds=[...data.limits];
+  const titles=['单卡 H2D','单卡 D2H','并发 H2D','并发 D2H','最慢 D2H','Mesh AlltoAll'];
+  const perCard=i=>rows[i].per||rows[i].cards||[];
+  const pct=(v,cap)=>valid(v)&&cap>0?(v*100/cap).toFixed(1)+'%':'—';
+  function rankLabel(parent,c,hot){
+    const btn=add(parent,'button','Rank '+c.id,hot?'b-rank b-hit':'b-rank');btn.dataset.rank=c.id;btn.classList.toggle('chosen',sel===c.id);
+    btn.title='查看 NPU '+c.id+' 的拓扑与端口'+(hot?' · 带宽告警':'');
+    btn.onclick=()=>{
+      showChip(c,0);
+      main.scrollIntoView({block:'start'});
+    };
+  }
+  function draw(){
+    grid.replaceChildren();warning.replaceChildren();
+    const hits=new Set(),alerts=[],unset=[];
+    const info=rows.map((r,i)=>{
+      const lim=thresholds[i];
+      const vs=r.per||[r.value],cs=r.caps||[r.cap];
+      const bad=[],miss=[];
+      vs.forEach((n,j)=>{
+        if(!valid(n)||!(cs[j]>0))miss.push(j);
+        else if(n*100<cs[j]*lim)bad.push(j);
+      });
+      if(bad.length){
+        const reasons=bad.map(j=>{
+          if(r.per)hits.add(j);
+          return (r.per?'Rank '+j+'  ':'')+rate(vs[j])+' < '+rate(cs[j]*lim/100);
+        });
+        alerts.push(r.name+'　'+reasons.join('，')+' GB/s');
+      }
+      if(miss.length)unset.push(r.name+(r.per&&miss.length<8?'（Rank '+miss.join('、')+'）':''));
+      const status=bad.length?'warn':miss.length?'none':'ok';
+      const low=i<2?vs.reduce((k,v,j)=>valid(v)&&(k<0||v<vs[k])?j:k,-1):-1;
+      const v=i<2?(low<0?null:vs[low]):r.value;
+      const cap=low<0?r.cap:cs[low];
+      return {v,cap,lim,bad,status,verdict:bad.length?'! 告警':miss.length?(miss.length<vs.length?'缺测':'未测'):'✓ 通过'};
+    });
+    function cell(parent,i,j){
+      const v=perCard(i)[j],threshold=info[i===3?4:i];
+      const alarm=i!==2&&threshold.bad.includes(j);
+      const item=add(parent,'span',rate(v),'b-cell'+(alarm?' b-hit':'')+(valid(v)?'':' b-missing'));
+      item.title='Rank '+j+' · '+titles[i]+' · '+(valid(v)?rate(v)+' GB/s · '+pct(v,rows[i%2].caps[j]):'未测');
+      if(alarm)item.setAttribute('aria-label',item.title+'，带宽告警');
+    }
+    const desktop=add(grid,'div','','b-wide');
+    const head=add(desktop,'div','','b-row b-head');
+    add(head,'span','场景 · GB/s');
+    data.cards.forEach(c=>rankLabel(head,c,hits.has(c.id)));
+    ['汇总','理论','利用率','告警线','判定'].forEach(x=>add(head,'span',x));
+    const mobile=add(grid,'div','','b-small');
+    const mh=add(mobile,'div','','b-mrow b-head');
+    ['GB/s',...titles.slice(0,4)].forEach(x=>add(mh,'span',x));
+    data.cards.forEach(c=>{
+      const mr=add(mobile,'div','','b-mrow');
+      rankLabel(mr,c,hits.has(c.id));
+      for(let i=0;i<4;i++)cell(mr,i,c.id);
+    });
+    const mini=add(mobile,'div','','b-compact b-head');
+    ['场景','汇总','理论','利用率','阈值','判定'].forEach(x=>add(mini,'span',x));
+    info.forEach(({v,cap,lim,status,verdict},i)=>{
+      const full=add(desktop,'div','','b-row b-'+status);
+      const small=add(mobile,'div','','b-compact b-'+status);
+      for(const line of [full,small]){
+        line.title=rows[i].name+' · '+when(rows[i].at);
+        add(line,'b',titles[i],'b-label');
+        if(line===full){
+          if(i<4)data.cards.forEach(c=>cell(line,i,c.id));
+          else{
+            const sub=add(line,'div','','b-span');
+            if(i===4&&valid(v)&&valid(rows[i].slow)){
+              rankLabel(sub,data.cards[rows[i].slow],false);
+              add(sub,'span','并发均值最低'+(cap>0?' · 每卡告警线 '+rate(cap*lim/100)+' GB/s':''));
+            }else if(i===5&&valid(v)){
+              add(sub,'span','64 MiB / 对端 · 最佳轮 · 每 Rank 均摊 '+rate(v/data.cards.length)+' GB/s');
+            }else sub.textContent='未测';
+          }
+        }
+        add(line,'b',rate(v),'b-num');
+        add(line,'span',cap>0?String(+cap.toFixed(2)):'—','b-cap');
+        add(line,'span',pct(v,cap),'b-pct');
+        const threshold=add(line,'span',lim+'%','b-cut');
+        threshold.title=cap>0?'低于 '+rate(cap*lim/100)+' GB/s 告警':'未取得端口能力';
+        add(line,'b',verdict,'b-result');
+      }
+    });
+    badge.textContent=alerts.length+' 项告警  /  6 项'+(unset.length?' · '+unset.length+' 项缺测':'');
+    root.dataset.state=alerts.length?'alert':unset.length?'pending':'pass';
+    for(const msg of alerts)add(warning,'p',msg);
+    if(unset.length)add(warning,'small','缺少数据　'+unset.join('、'));
+    if(!alerts.length&&!unset.length)add(warning,'p','六项带宽均达到巡检线。');
+    hostWarnings={};
+    for(const idx of [4,1,0]){
+      const row=rows[idx];
+      for(const rank of info[idx].bad){
+        const value=rate(row.per[rank]),limit=rate(row.caps[rank]*thresholds[idx]/100);
+        const name=idx===4?'并发 D2H':titles[idx],toHost=idx!==0;
+        const tip='Rank '+rank+' · '+name+' · '+(toHost?'NPU → 主机':'主机 → NPU')+' · '+value+' < '+limit+' GB/s';
+        (hostWarnings[rank]??=[]).push({value,limit,name,toHost,tip});
+      }
+    }
+    root.dataset.warnCards=[...hits].join(',');
+    root.dataset.alerts=alerts.length;
+    if(current&&byId(selectedId))drawMap(byId(selectedId),inspected);
+  }
+  toggle.onclick=()=>{for(const node of document.querySelectorAll('.panel')){const f=node.shadowRoot.querySelector('.b-settings');f.hidden=!f.hidden;node.shadowRoot.querySelector('.b-top button').textContent=f.hidden?'设置阈值':'收起设置'}};
+  form.onsubmit=e=>{e.preventDefault();thresholds=inputs.map(n=>n.valueAsNumber);draw();toggle.click()};
+  reset.onclick=()=>{thresholds=[...data.limits];inputs.forEach((n,i)=>n.value=thresholds[i]);draw()};
+  draw();
+}
+function render(data){
+  buildBench(data);root.querySelector('.top-title b').textContent=(index?'B':'A')+' · 整机拓扑';root.querySelector('.inspector b').textContent=(index?'B':'A')+' · 端口详情';
+  current=data;
+  const bjTime=v=>new Date(v).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'});
+  const peakGroups=[['主机口',data.hostPeakTime],['机内 Mesh',data.meshPeakTime]];
+  const measurements=peakGroups.map(([name,t])=>name+(t?'测于 '+bjTime(t):'未测')).join('，');
+  const note=data.hostPeakTime||data.meshPeakTime?measurements+'（北京时间）。':
+    data.peakTime?'历史峰值记录时间 '+bjTime(data.peakTime)+'（北京），未分开记录主机和 Mesh 时间。':'未加载峰值记录。';
+  const count=data.cards.reduce((total,c)=>total+Object.keys(c.peers||{}).filter(p=>{
+    const v=c.links?.[p];return Number.isFinite(v?.peakTX)&&Number.isFinite(v?.peakRX);
+  }).length,0);
+  $('peak-note').textContent=note+' Mesh 本端 TX/RX 读数覆盖 '+count+'/56 个端口。'+
+    (count||data.hostPeakTime||data.peakTime?' 单口峰值取 200 ms 窗口，TX、RX 分方向测量，不代表持续吞吐。':'')+
+    ' 红叉表示链路未连通。';
+  const cards=data.cards;
+  // Mark unread zero ports as unknown when the server still uses 16 readings.
+  for(const c of cards) if(c.ports.length===16)
+    c.ports=['UNKNOWN',...c.ports.slice(0,8),'UNKNOWN',...c.ports.slice(8)];
+  $('name').textContent=hostName(data.host);
+  $('meta').textContent=[data.model,cards.length+' × '+data.chip,'主板 '+data.board].join('   ·   ');
+  $('stamp').textContent=(snapshot?'离线快照':'采集完成')+' · '+new Date(data.finished).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})+' 北京时间';
+  $('stats').replaceChildren();
+  metric('估算空闲','NPU',cards.map(c=>c.state),'idle','busy','i');
+  names.slice(0,3).forEach((name,k)=>metric(name,'UP',cards.flatMap(c=>c.ports.filter((_,i)=>portGroup(i)===k)),'UP','DOWN','u'))
+  for(const key of ['1/8','1/9'])metric('ETH '+key,'UP',cards.map(c=>c.links[key]?.status||'UNKNOWN'),'UP','DOWN','u');
+  $('matrix').replaceChildren();
+  $('npu-tabs').replaceChildren();
+  $('inspect-card').replaceChildren();
+  $('inspect-card').onchange=()=>showChip(byId(Number($('inspect-card').value)));
+  delete $('port-choices').dataset.id;
+  const states={idle:'估算空闲',busy:'有进程',other:'其他'};
+  const pairs=meshPairs();
+  for(const c of cards){
+    const tab=add($('npu-tabs'),'button','NPU '+c.id);
+    $('inspect-card').add(new Option('NPU '+c.id,c.id));
+    tab.dataset.id=c.id;
+    tab.onclick=()=>showChip(c);
+    const tr=add($('matrix'),'tr','');
+    tr.dataset.id=c.id;
+    const cell=add(tr,'th','NPU '+c.id);
+    cell.scope='row';
+    const flag=faults(c,pairs);
+    if(flag.tip){
+      tab.dataset.down=flag.down.length;
+      tab.classList.toggle('critical',flag.critical);
+      tab.title=flag.tip;
+      add(cell,'span',flag.down.length?'✕ '+flag.down.length:'对端','port-flag'+(flag.critical?' critical':'')).title=flag.tip;
+    }
+    const state=add(tr,'td',states[c.state],c.state);
+    state.title='健康状态 '+c.health;
+    add(tr,'td',percent(c.util)); add(tr,'td',percent(c.free));
+    c.ports.forEach((s,i)=>{
+      const button=add(add(tr,'td',''),'button',symbol[s],'pt '+s);
+      bindPort(button,c,i,true);
+    });
+  }
+  const focus=cards.find(c=>c.id===selectedId)||cards.find(c=>c.ports.includes('DOWN'))||
+    cards.find(c=>reducedPorts(c).length)||cards.find(c=>hostWarnings[c.id]?.length)||cards[0];
+  const firstPort=18;
+  const preferred=reducedPorts(focus)[0]||(hostWarnings[focus.id]?.length?'0/0':
+    labels.find(p=>focus.peers?.[p]&&Number.isFinite(focus.links?.[p]?.peakTX))||'0/0');
+  showChip(focus,firstPort>=0?firstPort:labels.indexOf(preferred));
+  const unknown=cards.flatMap(c=>c.ports).filter(s=>s==='UNKNOWN').length;
+  message(unknown?unknown+' 个端口未返回有效结果，请检查 hccn_tool、timeout 及权限。':'',!!unknown);
+  $('report').hidden=false;
+}
+labels.forEach(name=>add($('ports'),'th',name));
+render(snapshot)
+const entries=Array.from($('matrix').children)
+return {
+ row:k=>entries[k],label:i=>labels[i],explain:()=>$('detail').textContent,
+
+ reveal:()=>$('port-head').scrollIntoView({block:'center'}),
+ select:(k,i)=>{if(selectedId!==k||inspected!==i)showChip(byId(k),i)},
+ refresh:()=>drawMap(byId(selectedId),inspected)
+}
+}
+let pairedPort=18, panels=[], coordinating=false
+function syncPort(which,index){
+ if(coordinating||panels.length!==2)return
+ coordinating=true
+ try{
+   pairedPort=index
+   sel=which;showReadings()
+   for(const panel of panels)panel.select(which,index)
+   const key=which+'-'+index
+   document.querySelectorAll('#portCompare button').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.target===key)))
+   document.querySelectorAll('#portCompare tbody tr').forEach(row=>row.classList.toggle('selected',+row.dataset.id===which))
+
+   get('reading').textContent=panels.map((p,n)=>(n?'B':'A')+'　'+p.explain()).join('　｜　')
+ }finally{coordinating=false}
+}
+for(const [index,entry] of reports.entries()){
+ const el=document.querySelectorAll('.panel')[index]
+ const root=el.attachShadow({mode:'open'})
+ root.append(get('module').content.cloneNode(true))
+ panels.push(buildPanel(root,entry,index))
+}
+const matrix=get('combinedRows')
+for(let k=0;k<8;k++){
+
+ for(const [n,p] of panels.entries()){
+  const tr=p.row(k)
+  const th=tr.querySelector('th')
+  th.prepend(n?'B · ':'A · ')
+  th.style.cursor='pointer'
+  th.onclick=()=>syncPort(k,pairedPort)
+  tr.querySelectorAll('button').forEach(b=>b.title=(n?'B':'A')+' · '+b.title)
+  matrix.append(tr)
+ }
+}
+for(let k=0;k<19;k++){
+ const th=document.createElement('th')
+ th.textContent=panels[0].label(k)
+ get('portNames').append(th)
+}
+syncPort(sel,pairedPort)
+setView('peak')
+get('jump').onclick=e=>{e.preventDefault();panels[0].reveal()}
+
+for(const [n,node] of [...document.querySelectorAll('.panel')].entries()){
+ const other=document.querySelectorAll('.panel')[1-n]
+ for(const selector of ['.faults','details.b-note','details.b-detail']){
+   const section=node.shadowRoot.querySelector(selector),peer=other.shadowRoot.querySelector(selector)
+   if(section&&peer)section.addEventListener('toggle',()=>{if(peer.open!==section.open)peer.open=section.open})
+ }
+}
+</script><!--end-modules--></body></html>
