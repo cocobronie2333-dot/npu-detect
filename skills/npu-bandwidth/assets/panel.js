@@ -9,9 +9,9 @@ function buildBench(data){
   add(title,'h2','带宽巡检');
   const badge=add(title,'b','','b-badge');
   const controls=add(top,'div','','b-tools');
-  const sel=add(controls,'select','');
-  sel.setAttribute('aria-label','单卡端口展示对象');
-  data.cards.forEach(c=>sel.add(new Option('单卡 · NPU '+c.id,c.id)));
+  add(title,'small','GB/s · 8 Rank');
+  const moments=rows.map(r=>r.at).filter(Boolean).sort();
+  if(moments.length)add(controls,'small',when(moments.at(-1))+' 北京时间');
   const toggle=add(controls,'button','设置阈值');
   const form=add(root,'form','','b-settings');
   form.hidden=true;
@@ -30,12 +30,11 @@ function buildBench(data){
   const warning=add(root,'div','','b-summary');
   warning.setAttribute('aria-live','polite');
   const grid=add(root,'div','','b-grid');
-  const head=add(grid,'div','','b-row b-head');
-  ['测试场景','理论 GB/s','实测 GB/s','利用率','告警线','判定'].forEach(x=>add(head,'span',x));
-  const details=add(root,'details','','b-detail');
-  add(details,'summary','逐卡数据与测量口径');
-  const cards=add(details,'div','','b-cards');
+  const foot=add(root,'div','','b-foot');
+  const details=add(foot,'details','','b-detail');
+  add(details,'summary','测量口径与各轮数据');
   const meta=add(details,'div','','b-meta');
+  add(meta,'p','本次测试 Rank 0–7 对应同编号的逻辑 NPU。单卡汇总取各卡最低峰值，并发汇总取整机吞吐。阈值为自定义利用率，使用未舍入的数值判定。红色 ! 标示低于阈值的卡。');
   [0,1,2,3,5].forEach(i=>{
     const r=rows[i],rounds=data.bench?.[({2:'H2D',3:'D2H',5:'all64'})[i]]?.totals;
     add(meta,'p',r.name+'　'+when(r.at)+(rounds?'　各轮 '+rounds.map(rate).join(' / ')+' GB/s':''));
@@ -43,70 +42,102 @@ function buildBench(data){
   add(meta,'p','单卡取 0/0 端口的 200 ms 峰值读数，H2D 为 RX，D2H 为 TX。每卡均参与告警判断。');
   add(meta,'p','8 卡并发使用共同计时区间，取三轮整机吞吐均值。最慢卡取每卡三轮均值中的最小值。');
   add(meta,'p','AlltoAll 每个对端 64 MiB，取三轮最佳跨卡有效吞吐，仅计发送，排除本卡。理论带宽按 56 个单向端口求和。');
-  const moments=rows.map(r=>r.at).filter(Boolean).sort();
-  if(moments.length)add(root,'div','带宽记录更新至 '+when(moments.at(-1))+'（北京） · 各场景测试时间见上方详情。','b-note');
-  add(root,'div','低于自定义巡检线时标红，按未舍入的数值比较。拓扑中的红色 ! 标示告警卡。未测项不判通过。','b-note');
+  add(foot,'small','单卡汇总取最低值 · 并发汇总为整机值 · 点击 Rank 查看拓扑');
   if(data.notice)add(root,'div',data.notice,'b-note');
   let thresholds=[...data.limits];
+  const titles=['单卡 H2D','单卡 D2H','并发 H2D','并发 D2H','最慢 D2H','Mesh AlltoAll'];
+  const perCard=i=>rows[i].per||rows[i].cards||[];
+  const pct=(v,cap)=>valid(v)&&cap>0?(v*100/cap).toFixed(1)+'%':'—';
+  function rankLabel(parent,c,hot){
+    const btn=add(parent,'button','Rank '+c.id,hot?'b-rank b-hit':'b-rank');
+    btn.title='查看 NPU '+c.id+' 的拓扑与端口'+(hot?' · 带宽告警':'');
+    btn.onclick=()=>{
+      showChip(c,0);
+      document.querySelector('.topology').scrollIntoView({block:'start'});
+    };
+  }
   function draw(){
-    const id=Number(sel.value);
-    grid.replaceChildren(head);warning.replaceChildren();cards.replaceChildren();
+    grid.replaceChildren();warning.replaceChildren();
     const hits=new Set(),alerts=[],unset=[];
-    rows.forEach((r,i)=>{
-      const v=i<2?r.per[id]:r.value, cap=i<2?r.caps[id]:r.cap, lim=thresholds[i];
-      const pct=valid(v)&&cap>0?v*100/cap:null;
-      const vs=r.per||[v],cs=r.caps||[cap];
+    const info=rows.map((r,i)=>{
+      const lim=thresholds[i];
+      const vs=r.per||[r.value],cs=r.caps||[r.cap];
       const bad=[],miss=[];
       vs.forEach((n,j)=>{
         if(!valid(n)||!(cs[j]>0))miss.push(j);
         else if(n*100<cs[j]*lim)bad.push(j);
       });
       if(bad.length){
-        const reason=bad.map(j=>{
+        const reasons=bad.map(j=>{
           if(r.per)hits.add(j);
-          return (r.per?'NPU '+j+'  ':'')+rate(vs[j])+' < '+rate(cs[j]*lim/100)+' GB/s';
+          return (r.per?'Rank '+j+'  ':'')+rate(vs[j])+' < '+rate(cs[j]*lim/100);
         });
-        alerts.push(r.name+'　'+reason.join('，'));
+        alerts.push(r.name+'　'+reasons.join('，')+' GB/s');
       }
-      if(miss.length)unset.push(r.name+(r.per&&miss.length<8?'（NPU '+miss.join('、')+'）':''));
+      if(miss.length)unset.push(r.name+(r.per&&miss.length<8?'（Rank '+miss.join('、')+'）':''));
       const status=bad.length?'warn':miss.length?'none':'ok';
-      const row=add(grid,'div','','b-row b-'+status);
-      const name=add(row,'div',r.name,'b-label');
-      const hint=i<2?'NPU '+id+' · 0/0 '+(i?'TX':'RX'):i===4?(r.slow==null?'每卡均值取最小':'NPU '+r.slow):i===5?'64 MiB · 最佳轮':'三轮均值';
-      add(name,'small',hint);
-      add(row,'span',cap>0?String(+cap.toFixed(2)):'—','b-cap');
-      add(row,'b',rate(v),'b-num');
-      const bar=add(row,'div','','b-util');
-      const track=add(bar,'div','','b-track');
-      add(track,'i','').style.width=Math.min(100,pct??0)+'%';
-      add(track,'em','').style.left=lim+'%';
-      add(bar,'b',pct===null?'—':pct.toFixed(1)+'%');
-      const threshold=add(row,'span',lim+'%','b-cut');
-      threshold.title=cap>0?'低于 '+rate(cap*lim/100)+' GB/s 告警':'未取得端口能力';
-      const result=add(row,'div','','b-result');
-      add(result,'b',bad.length?(i<2&&bad.length?bad.length+' 卡告警':'! 告警'):miss.length?(miss.length<vs.length?'缺测':'未测'):'✓ 通过');
-      row.title=r.name+' · '+when(r.at);
+      const low=i<2?vs.reduce((k,v,j)=>valid(v)&&(k<0||v<vs[k])?j:k,-1):-1;
+      const v=i<2?(low<0?null:vs[low]):r.value;
+      const cap=low<0?r.cap:cs[low];
+      return {v,cap,lim,bad,status,verdict:bad.length?'! 告警':miss.length?(miss.length<vs.length?'缺测':'未测'):'✓ 通过'};
+    });
+    function cell(parent,i,j){
+      const v=perCard(i)[j],threshold=info[i===3?4:i];
+      const alarm=i!==2&&threshold.bad.includes(j);
+      const item=add(parent,'span',rate(v),'b-cell'+(alarm?' b-hit':'')+(valid(v)?'':' b-missing'));
+      item.title='Rank '+j+' · '+titles[i]+' · '+(valid(v)?rate(v)+' GB/s · '+pct(v,rows[i%2].caps[j]):'未测');
+      if(alarm)item.setAttribute('aria-label',item.title+'，带宽告警');
+    }
+    const desktop=add(grid,'div','','b-wide');
+    const head=add(desktop,'div','','b-row b-head');
+    add(head,'span','场景 · GB/s');
+    data.cards.forEach(c=>rankLabel(head,c,hits.has(c.id)));
+    ['汇总','理论','利用率','告警线','判定'].forEach(x=>add(head,'span',x));
+    const mobile=add(grid,'div','','b-small');
+    const mh=add(mobile,'div','','b-mrow b-head');
+    ['GB/s',...titles.slice(0,4)].forEach(x=>add(mh,'span',x));
+    data.cards.forEach(c=>{
+      const mr=add(mobile,'div','','b-mrow');
+      rankLabel(mr,c,hits.has(c.id));
+      for(let i=0;i<4;i++)cell(mr,i,c.id);
+    });
+    const mini=add(mobile,'div','','b-compact b-head');
+    ['场景','汇总','理论','利用率','阈值','判定'].forEach(x=>add(mini,'span',x));
+    info.forEach(({v,cap,lim,status,verdict},i)=>{
+      const full=add(desktop,'div','','b-row b-'+status);
+      const small=add(mobile,'div','','b-compact b-'+status);
+      for(const line of [full,small]){
+        line.title=rows[i].name+' · '+when(rows[i].at);
+        add(line,'b',titles[i],'b-label');
+        if(line===full){
+          if(i<4)data.cards.forEach(c=>cell(line,i,c.id));
+          else{
+            const sub=add(line,'div','','b-span');
+            if(i===4&&valid(v)&&valid(rows[i].slow)){
+              rankLabel(sub,data.cards[rows[i].slow],false);
+              add(sub,'span','并发均值最低'+(cap>0?' · 每卡告警线 '+rate(cap*lim/100)+' GB/s':''));
+            }else if(i===5&&valid(v)){
+              add(sub,'span','64 MiB / 对端 · 最佳轮 · 每 Rank 均摊 '+rate(v/data.cards.length)+' GB/s');
+            }else sub.textContent='未测';
+          }
+        }
+        add(line,'b',rate(v),'b-num');
+        add(line,'span',cap>0?String(+cap.toFixed(2)):'—','b-cap');
+        add(line,'span',pct(v,cap),'b-pct');
+        const threshold=add(line,'span',lim+'%','b-cut');
+        threshold.title=cap>0?'低于 '+rate(cap*lim/100)+' GB/s 告警':'未取得端口能力';
+        add(line,'b',verdict,'b-result');
+      }
     });
     badge.textContent=alerts.length+' 项告警  /  6 项'+(unset.length?' · '+unset.length+' 项缺测':'');
     root.dataset.state=alerts.length?'alert':unset.length?'pending':'pass';
     for(const msg of alerts)add(warning,'p',msg);
     if(unset.length)add(warning,'small','缺少数据　'+unset.join('、'));
     if(!alerts.length&&!unset.length)add(warning,'p','六项带宽均达到巡检线。');
-    data.cards.forEach(c=>{
-      const j=c.id, btn=add(cards,'button','NPU '+j,hits.has(j)?'b-hit':'');
-      add(btn,'span','H2D  '+rate(rows[2].cards[j]));
-      add(btn,'span','D2H  '+rate(rows[3].cards[j]));
-      btn.title='并发均值 GB/s，点击查看该卡的端口和拓扑';
-      btn.onclick=()=>{
-        sel.value=String(j);draw();showChip(c,0);
-        document.querySelector('.topology').scrollIntoView({block:'start'});
-      };
-    });
     root.dataset.warnCards=[...hits].join(',');
     root.dataset.alerts=alerts.length;
     if(current&&byId(selectedId))drawMap(byId(selectedId),inspected);
   }
-  sel.onchange=draw;
   toggle.onclick=()=>{form.hidden=!form.hidden;toggle.textContent=form.hidden?'设置阈值':'收起设置'};
   form.onsubmit=e=>{e.preventDefault();thresholds=inputs.map(n=>n.valueAsNumber);draw();toggle.click()};
   reset.onclick=()=>{thresholds=[...data.limits];inputs.forEach((n,i)=>n.value=thresholds[i]);draw()};
