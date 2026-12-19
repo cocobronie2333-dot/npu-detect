@@ -325,5 +325,54 @@ class NumaTests(unittest.TestCase):
         self.assertEqual(rows, [dict(id=1, cpus="0,2", sockets=[0])])
 
 
+
+class BoardTests(unittest.TestCase):
+    def test_oem_requires_opt_in_and_per_card_verification(self):
+        u = targets.ub_links
+        source = snapshot(0)
+        cards = [dict(id=i, name=source["chip"], is_idle=True, health="OK",
+                      util_percent=0, hbm_free_percent=96) for i in range(8)]
+        header = "To Be Filled By O.E.M.\nChip Name : Ascend950DT\nMain Board ID : 0x27\n"
+        board = "Board ID : 0x31\n" + header
+        selected = dict(host(0), verify_oem=True)
+        with patch.object(u, "read", return_value=header):
+            self.assertIn("error", u.collect_links(None, cards, {}, host(0)))
+        with patch.object(u, "read", side_effect=[header] + [board]*7 + [header]):
+            self.assertIn("error", u.collect_links(None, cards, {}, selected))
+
+        def topo(client, ids, chip, *, numa):
+            numa["nodes"] = [{"id": 3}]
+            return {c["id"]: dict(hostLink="UB", peers=c["peers"]) for c in source["cards"]}
+
+        with (patch.object(u, "read", side_effect=[header] + [board]*8),
+              patch.object(u, "link_readings", return_value=([[]]*8, [{}]*8)),
+              patch.object(u, "host_topology", side_effect=topo),
+              patch.object(u, "attach_peaks")):
+            data = u.collect_links(None, cards, {}, selected)
+        self.assertEqual(data["numa"]["nodes"], [{"id": 3}])
+        self.assertEqual(data["model"], u.OEM_MODEL)
+        data["host"] = host(0)
+        report.check(data, selected)
+        with self.assertRaises(ValueError):
+            report.check(data, host(0))
+        data["cards"][0]["peers"].clear()
+        with self.assertRaises(ValueError):
+            report.check(data, selected)
+
+    def test_lowest_single_and_missing_sample(self):
+        d = snapshot(0, True)
+        d["cards"][4]["links"]["0/0"]["peakTX"] = 39000
+        self.assertEqual(report.report_rows(d)[1]["value"], 39)
+        del d["cards"][4]["links"]["0/0"]["peakTX"]
+        self.assertIsNone(report.report_rows(d)[1]["value"])
+
+    def test_critical_blocks_full_load(self):
+        data = snapshot(0)
+        data["chip"] = "Ascend950PR"
+        data["cards"][0].update(health="Critical", errors=["80E3A201", "8F180215"])
+        with self.assertRaises(ValueError):
+            report.diagnostic_warnings(data, True)
+
+
 if __name__ == "__main__":
     unittest.main()

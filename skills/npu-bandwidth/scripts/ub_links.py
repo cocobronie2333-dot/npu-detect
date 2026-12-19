@@ -229,6 +229,24 @@ def attach_peaks(data, host):
                     data["peakTime"] = stamp.isoformat(timespec="seconds")
 
 
+OEM_MODEL = "OEM（整机型号未填）"
+
+
+def verified_boards(client, chip):
+    # Check each card, not just board 0. Never infer the chassis model.
+    expected = {"Ascend950DT": "0x31", "Ascend950PR": "0x0d"}.get(chip)
+    if not expected:
+        return False
+    for i in range(8):
+        raw = read(client, f"npu-smi info -t board -i {i} 2>/dev/null | "
+                   "grep -E 'Chip Name|Board ID'")
+        values = dict(re.findall(r"(?m)^[ \t]*(Main Board ID|Board ID|Chip Name)\s*:\s*(\S+)", raw))
+        if (values.get("Chip Name") != chip or values.get("Board ID", "").lower() != expected
+                or values.get("Main Board ID", "").lower() != "0x27"):
+            return False
+    return True
+
+
 def collect_links(client, cards, processes, host=None):
     ids = sorted({int(c["id"]) for c in cards})
     if not ids or len(ids) > 8 or ids[-1] > 7 or ids[0] < 0:
@@ -238,22 +256,31 @@ def collect_links(client, cards, processes, host=None):
     product = board.splitlines()[0].strip() if board else ""
     chip = re.search(r"Chip Name\s*:\s*(\S+)", board)
     main = re.search(r"Main Board ID\s*:\s*(\S+)", board)
-    if not (product == "Atlas 850E" and main and main[1].lower() == "0x27"
+    oem = bool(host and host.get("verify_oem") and product == "To Be Filled By O.E.M.")
+    if not ((product == "Atlas 850E" or oem) and main and main[1].lower() == "0x27"
             and chip and chip[1] in SUPPORTED
             and len(cards) == 8 and all(c.get("name") == chip[1] for c in cards)):
         return {"error": "无法匹配 Atlas 850E / 950DT 或 950PR / 0x27 端口布局。请核对机型及 npu-smi 查询权限。"}
+    if oem:
+        if ids != list(range(8)) or not verified_boards(client, chip[1]):
+            return {"error": "OEM 逐卡核验失败，未确认八卡主板、板卡和芯片。"}
+        product = OEM_MODEL
     ports, readings = link_readings(client, ids)
+    numa = {}
     try:
-        topology = host_topology(client, ids, chip[1])
+        topology = host_topology(client, ids, chip[1], numa=numa)
     except (OSError, TimeoutError):
         topology = {}
+    if oem and any(topology.get(i, {}).get("hostLink") != "UB"
+                   or len(topology[i].get("peers", {})) != 7 for i in ids):
+        return {"error": "OEM 主机 UB 或 28 对双向 Mesh 映射不完整。"}
     rows = []
     for card in sorted(cards, key=lambda item: item["id"]):
         i = card["id"]
         idle = card["is_idle"] and not processes.get(i)
         state = "idle" if idle else "busy" if processes.get(i) else "other"
         codes = []
-        if card["health"] == "Warning":
+        if card["health"] in ("Warning", "Critical"):
             report = read(client, f"npu-smi info -t health -i {i}")
             codes = re.findall(r"(?m)^\s*Error Code\s*:\s*([^\r\n]+)", report)
             codes = " ".join(codes).split()

@@ -12,7 +12,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ub_links import SUPPORTED
+from ub_links import OEM_MODEL, SUPPORTED
 
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE.parent / "assets"
@@ -82,7 +82,9 @@ def fingerprint(data):
 def check(data, host):
     if key(data["host"]) != key(host) or [c["id"] for c in data["cards"]] != IDS:
         raise ValueError("快照主机不匹配或未取得 8 张卡。")
-    if data["model"] != "Atlas 850E" or data["chip"] not in SUPPORTED or data["board"] != "0x27":
+    oem = host.get("verify_oem") and data["model"] == OEM_MODEL and len(endpoints(data)) == 28
+    if (not (data["model"] == "Atlas 850E" or oem)
+            or data["chip"] not in SUPPORTED or data["board"] != "0x27"):
         raise ValueError("只支持 Atlas 850E / Ascend950DT 或 Ascend950PR / 0x27。")
 
 
@@ -314,7 +316,7 @@ def measure(data, host, monitor, with_ports=True, allow_external=False, *, mesh_
     ):
         raise ValueError("未确认主机 0/0 端口和 28 对 Mesh 均已连通，未启动压测。")
     # On 950PR, sequential first-use device initialization alone can take ~160 s.
-    stage_timeout = 480 if data["chip"] == "Ascend950PR" else 200
+    stage_timeout = 480 if data["chip"] == "Ascend950PR" or data["model"] == OEM_MODEL else 200
     code = (HERE / "probe.py").read_bytes()
     runs = []
     stages = ["ports"] if mesh_only else ["host", "mesh"] + (["ports"] if with_ports else [])
@@ -431,6 +433,10 @@ def report_rows(data):
         return peak / 1000 if link.get("status") == "UP" and peak and peak > 0 else None
 
     cards = data["cards"]
+    def lowest(direction):
+        values = [port(c, direction) for c in cards]
+        return None if None in values else min(values)
+
     capacities = [UB_PORT_PEAK_GBPS] * len(cards)
     # Each of eight ranks has seven outgoing Mesh ports, excluding self.
     mesh = len(cards) * (len(cards) - 1) * UB_PORT_PEAK_GBPS
@@ -448,7 +454,7 @@ def report_rows(data):
         {
             "name": SCENES[i],
             "cap": capacities[0],
-            "value": port(cards[0], d),
+            "value": lowest(d),
             "per": [port(c, d) for c in cards],
             "caps": capacities,
             "at": peak_times(data).get("hostPeakTime"),
@@ -655,6 +661,8 @@ def cli():
         else next((p for p in (Path(r"D:\workspace\npu-detect"), Path(r"D:\workspace\NPUDetect"))
                    if (p / "npu_card_monitor.py").is_file()), Path(r"D:\workspace\npu-detect")),
     )
+    ap.add_argument("--verify-oem", action="store_true",
+                    help="Single host only: verify all eight board IDs and UB topology for an OEM placeholder")
     ap.add_argument("--out", type=Path)
     ap.add_argument(
         "--limits", help="Six utilization thresholds in percent, comma separated"
@@ -711,6 +719,10 @@ def cli():
 
     pool = configured_hosts(monitor, offline=args.offline)
     hosts = [select(pool, t) for t in args.target]
+    if args.verify_oem:
+        if dual:
+            ap.error("--verify-oem 仅供单机使用。")
+        hosts[0]["verify_oem"] = True
     if len({h['ip'] for h in hosts}) != len(hosts):
         ap.error("双机必须是不同主机。")
     ids = [key(h) for h in hosts]
