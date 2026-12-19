@@ -184,6 +184,22 @@ main{margin-top:12px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8p
 #map .edge-hit{cursor:pointer;outline:none}
 #map .edge-hit:hover,#map .edge-hit:focus-visible{stroke:#2563eb;stroke-width:4;opacity:.9}
 @media(max-width:620px){.fault-line{padding:8px 10px;font-size:12px}.map-controls{padding:8px}.map-controls small{font-size:11px}}
+
+.eth-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px}
+th .eth-split{min-width:106px;font-size:11px}
+th .eth-split span+span{border-left:1px solid #c5d4e5}
+.eth-split button{min-width:0}
+
+#port-choices{grid-template-columns:repeat(8,minmax(0,1fr)) minmax(54px,2fr)}
+#port-choices button:nth-child(10){grid-column:1}
+#port-choices .eth-split{gap:2px}
+.rail .eth-split{position:relative;gap:3px;padding-top:15px}
+.rail .eth-split:before{content:'P8 · ETH';position:absolute;inset:0 0 auto;text-align:center;font:600 10px/13px Consolas,monospace;color:#bce9e0}
+.rail .eth-split .socket{padding:2px 0;flex-direction:column;justify-content:center;gap:2px;font-size:11px}
+.rail .eth-split .socket span{font-size:13px}
+.rail>.socket:first-of-type{font-size:11px;letter-spacing:-.3px;padding:0 3px}
+.die-name{flex-wrap:wrap;gap:2px 6px;font-size:13px}
+.die-name span{font:11px/1.3 "Segoe UI",sans-serif}
 </style>
 <main>
 <header>
@@ -211,7 +227,7 @@ main{margin-top:12px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8p
       </div>
       <div id="host-alerts" aria-label="各卡主机传输告警"></div>
       <svg id="map" viewBox="0 0 700 356" role="group" aria-label="选择 NPU 切换机内链路，选择外网查看端口"></svg>
-      <div class="map-key"><span style="--key:#2863d3">CPU 亲和性</span><span class="hccs-key" style="--key:#208094" hidden>HCCS · 机内示意，状态和带宽未实测</span><span style="--key:#079775">机内 Mesh</span><span style="--key:#8246c5">UB 出框</span><span style="--key:#df6b17">以太网</span><b class="cross">! 带宽告警 · GB/s</b><b class="cross">✕ 未连通</b><b class="slow">降宽</b></div>
+      <div class="map-key"><span style="--key:#2863d3">CPU 插槽亲和</span><span class="hccs-key" style="--key:#208094" hidden>HCCS · 机内示意，状态和带宽未实测</span><span style="--key:#079775">机内 Mesh</span><span style="--key:#8246c5">UB 出框</span><span style="--key:#df6b17">以太网</span><b class="cross">! 带宽告警 · GB/s</b><b class="cross">✕ 未连通</b><b class="slow">降宽</b></div>
     </div>
     <aside class="inspector">
       <div class="line"><b>端口详情</b><select id="inspect-card" aria-label="端口详情选择 NPU"></select></div>
@@ -226,9 +242,9 @@ main{margin-top:12px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8p
   <div class="top-foot" id="peak-note"></div>
   <div class="top-foot" id="map-source"></div>
 </section>
-<section class="die-view" aria-label="双 Die 端口图">
+<section class="die-view" aria-label="双 UDIE · 18 个物理端口">
   <div class="die-head">
-    <div><strong id="chip-title"></strong><small>功能分区示意 · 端口按编号排列，位置不代表实际布线</small></div>
+    <div><strong id="chip-title"></strong><small>UDIE0 P0 为 H2D，UDIE1 P0 为 H2D(N)。参数面 P8 含两个 ETH 子接口。</small></div>
     <div id="npu-tabs" role="group" aria-label="切换 NPU"></div>
   </div>
   <div class="package">
@@ -257,13 +273,13 @@ main{margin-top:12px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8p
   </div>
 </template>
 <div class="line sub">
-<b>逐卡端口矩阵</b>
+<b>逐卡端口矩阵 · 每卡 18 个物理端口</b>
 <div class="legend"><span class="key" style="--dot:#16a085">✓ 已连通</span><span class="key" style="--dot:#e37c52">✕ 未连通</span><span class="key" style="--dot:#b1bfce">? 未知</span></div>
 </div>
 <div class="scroll">
 <table aria-label="NPU 利用率、HBM 空闲和各端口链路状态">
-<thead><tr><th rowspan="2">NPU</th><th rowspan="2">卡状态</th><th rowspan="2">利用率</th><th rowspan="2">HBM 空闲</th>
-<th>0 号</th><th colspan="8">Die 0 · 出框</th><th>0 号</th><th colspan="7">Die 1 · 机内 Mesh</th><th>参数面</th></tr>
+<thead><tr><th rowspan="3">NPU</th><th rowspan="3">卡状态</th><th rowspan="3">利用率</th><th rowspan="3">HBM 空闲</th><th colspan="9">UDIE0</th><th colspan="9">UDIE1</th></tr>
+<tr><th>H2D</th><th colspan="8">出框 UB</th><th>H2D(N)</th><th colspan="7">机内 FullMesh</th><th>P8 · 参数面</th></tr>
 <tr id="ports"></tr></thead><tbody id="matrix"></tbody>
 </table>
 </div>
@@ -277,9 +293,23 @@ main{margin-top:12px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8p
 'use strict';
 const $ = id => document.getElementById(id);
 const snapshot = JSON.parse($('snapshot').textContent);
-const names = ['0/0 和 1/0','出框','机内 Mesh','参数面'];
-const labels = Array.from({length:18},(_,i)=> Math.floor(i/9)+'/'+i%9);
-const portGroup = i=>i%9===0?0:i<9?1:i===17?3:2;
+const names = ['H2D / H2D(N)','出框 UB','机内 FullMesh','参数面 ETH'];
+const labels = Array.from({length:19},(_,i)=>i<9?'0/'+i:'1/'+(i-9));
+const portGroup = i=>i===0||i===9?0:i<9?1:i<17?2:3;
+const usage = i=>i===0?'UDIE0 P0 · H2D':i===9?'UDIE1 P0 · H2D(N)':
+  i>=17?'UDIE1 P8 · 参数面 ETH '+labels[i]:names[portGroup(i)];
+function addInterfaces(parent,card,base,fn){
+  // Nine physical positions per UDIE. ETH 1/9 is not a physical P9.
+  for(let p=0;p<9;p++){
+    const i=base+p;
+    if(i===17){
+      const split=add(parent,'div','','eth-split');
+      split.setAttribute('role','group');
+      split.setAttribute('aria-label','UDIE1 P8 参数面');
+      for(const j of [17,18])fn(split,j,card.interfaces[j]);
+    }else fn(parent,i,card.interfaces[i]);
+  }
+}
 const hostName = h=>(h.name?h.name+' · ':'')+h.ip+(h.port?':'+h.port:'');
 const percent = v=>v==null?'—':v+'%';
 let current, hosts;
@@ -317,7 +347,7 @@ function meshPairs(){
     for(const [port,[peer,other]] of Object.entries(c.peers||{})){
       const b=byId(peer);
       if(!b||c.id>=peer) continue;
-      const ends=[c.ports[labels.indexOf(port)],b.ports[labels.indexOf(other)]];
+      const ends=[c.interfaces[labels.indexOf(port)],b.interfaces[labels.indexOf(other)]];
       const status=ends.includes('DOWN')?'DOWN':ends.every(v=>v==='UP')?'UP':'UNKNOWN';
       pairs.push({a:c.id,b:peer,port,other,status});
     }
@@ -326,9 +356,9 @@ function meshPairs(){
 }
 let bandwidthMode=true;
 function faults(card,pairs){
-  const down=labels.filter((_,i)=>card.ports[i]==='DOWN');
+  const down=labels.filter((_,i)=>card.interfaces[i]==='DOWN');
   const mesh=pairs.filter(e=>e.status==='DOWN'&&(e.a===card.id||e.b===card.id));
-  const critical=!!mesh.length||card.ports.some((s,i)=>s==='DOWN'&&[0,2].includes(portGroup(i)));
+  const critical=!!mesh.length||card.interfaces.some((s,i)=>s==='DOWN'&&[0,2].includes(portGroup(i)));
   const tips=down.length?'未连通 '+down.join('、'):'';
   const remote=mesh.filter(e=>!down.includes(e.a===card.id?e.port:e.other));
   return {down,critical,tip:[tips,remote.length?'另有 '+remote.length+' 条 Mesh 对端未连通':''].filter(Boolean).join(' · ')};
@@ -344,7 +374,7 @@ function alertSummary(card,pairs){
   const failures=current.cards.map(c=>[c.id,faults(c,pairs)]);
   const hot=failures.filter(([,f])=>f.critical).map(([id])=>id);
   const n=failures.filter(([,f])=>f.down.length).length;
-  const unknown=current.cards.flatMap(c=>c.ports).filter(s=>s==='UNKNOWN').length;
+  const unknown=current.cards.flatMap(c=>c.interfaces).filter(s=>s==='UNKNOWN').length;
   area.replaceChildren();
   area.className='fault-line'+(hot.length?' critical':n||unknown?'':' ok');
   add(area,'b',hot.length?'优先检查 NPU '+hot.join('、'):n?n+' 张卡有未连通端口':unknown?'存在未确认端口':'全部端口已连通');
@@ -356,7 +386,7 @@ function alertSummary(card,pairs){
       btn.onclick=()=>showChip(byId(id),k);
     }
   }
-  if(unknown) add(area,'span',unknown+' 个端口未知');
+  if(unknown) add(area,'span',unknown+' 个接口未知');
   for(const c of current.cards){
     const reduced=reducedPorts(c);
     if(!reduced.length)continue;
@@ -365,6 +395,7 @@ function alertSummary(card,pairs){
   }
   add(area,'span','点击端口定位链路。红色感叹号表示带宽低于巡检线。');
 }
+const physicalText='物理峰值 56 GB/s';
 const capText=info=>info?.capacity?info.capacity/8+' GB/s':'—';
 function rate(info,dir){
   if(info?.status==='DOWN') return '— 未连通';
@@ -377,13 +408,13 @@ function pairRate(info){
   const parts=['TX','RX'].map(dir=>rate(info,dir).replace(' GB/s',''));
   return parts[0].startsWith('未')&&parts[0]===parts[1]?parts[0]:parts.join(' / ');
 }
-function bandwidthBox(info,status){
+function bandwidthBox(info,status,group){
   const box=$('rates');
   box.replaceChildren();
   for(const [title,value] of [
     ['实测发送峰值 TX',status==='DOWN'?'— 未连通':rate(info,'TX')],
     ['实测接收峰值 RX',status==='DOWN'?'— 未连通':rate(info,'RX')],
-    ['设备标称带宽',capText(info)]
+    group===3?['ETH 设备速率',capText(info)]:['单口物理峰值','56 GB/s']
   ]){
     const row=add(box,'div','','rate-row');
     add(row,'span',title);add(row,'b',value);
@@ -430,7 +461,16 @@ function drawMap(card,i){
   const alerts=$('host-alerts');
   alerts.replaceChildren();
   for(const c of cards){
-    for(const a of hostWarnings[c.id]||[]){
+    const issues=hostWarnings[c.id]||[];
+    if(issues.length>1){
+      const btn=add(alerts,'button','Rank '+c.id+' · '+issues.length+' 项');
+      btn.setAttribute('aria-pressed',String(c.id===active));
+      btn.title=issues.map(a=>a.tip).join(' · ');
+      btn.setAttribute('aria-label',btn.title);
+      btn.onclick=()=>showChip(c,0);
+      continue;
+    }
+    for(const a of issues){
       const btn=add(alerts,'button','');
       btn.setAttribute('aria-pressed',String(c.id===active));
       add(btn,'strong','Rank '+c.id+' · '+a.name+' ');
@@ -533,7 +573,7 @@ function drawMap(card,i){
         const sign=cpu.bus<cy?-1:1,dir=alarm.toHost?sign:-sign;
         const outer=Math.abs(cpu.bus-cy)>100;
         const py=outer?cy+sign*(narrow?84:76):cy+sign*42;
-        const px=outer&&!narrow?cx-18:cx;
+        const px=outer&&!narrow?cx+(cx>380?12:-18):cx;
         flags.push(()=>{
           const g=shape('g',{class:'bw-flag',role:'button',tabindex:0,'data-rank':c.id,'aria-label':tip});
           shape('title',{},g,tip+' · 点击选中该卡');
@@ -558,10 +598,10 @@ function drawMap(card,i){
   }
   const [x,y]=points[active],upper=y<(narrow?280:226);
   const reduced=reducedPorts(card);
-  const nets=[{group:1,p:1,y:102,title:'UB 交换网络'},{group:3,p:17,y:350,title:'以太网 · UBoE'}];
+  const nets=[{group:1,p:1,y:102,title:'UB 交换网络'},{group:3,p:17,y:350,title:'P8 参数面 ETH'}];
   for(const net of nets){
     const ub=net.group===1;
-    const failed=labels.filter((_,k)=>portGroup(k)===net.group&&card.ports[k]==='DOWN');
+    const failed=labels.filter((_,k)=>portGroup(k)===net.group&&card.interfaces[k]==='DOWN');
     const endX=narrow?(ub?93:297):686;
     let path,markY;
     if(narrow){
@@ -608,7 +648,7 @@ function drawMap(card,i){
     const src=byId(e.b===active?e.b:e.a), port=e.b===active?e.other:e.port;
     const reading=src.links?.[port];
     if(e.status==='DOWN'){
-      const a=byId(e.a),fromA=a.ports[labels.indexOf(e.port)]==='DOWN';
+      const a=byId(e.a),fromA=a.interfaces[labels.indexOf(e.port)]==='DOWN';
       const text='NPU '+e.a+' '+e.port+' ↔ NPU '+e.b+' '+e.other+' 未连通';
       breaks.push([(ax+bx)/2,(ay+by)/2,'#bf1531',text,()=>showChip(fromA?a:byId(e.b),labels.indexOf(fromA?e.port:e.other))]);
     }
@@ -616,7 +656,7 @@ function drawMap(card,i){
     line.setAttribute('class','edge-hit');
     line.onclick=()=>showChip(src,labels.indexOf(port));
     shape('title',{},line,'NPU '+e.a+' · '+e.port+' ↔ NPU '+e.b+' · '+e.other+'　'+linkText[e.status]+
-      '\nNPU '+src.id+' 峰值 TX '+rate(reading,'TX')+' · RX '+rate(reading,'RX')+' · 标称 '+capText(reading));
+      '\nNPU '+src.id+' 峰值 TX '+rate(reading,'TX')+' · RX '+rate(reading,'RX')+' · '+physicalText);
   }
   for(const cpu of cpus){
     const affinities=[...new Set(cards.filter(c=>c.sockets?.includes(cpu.id)).map(c=>c.affinity))];
@@ -624,14 +664,14 @@ function drawMap(card,i){
   }
   if(!cpus.length) node(narrow?185:80,narrow?33:84,136,'CPU · '+hostType,'亲和性未知','unknown');
   for(const net of nets){
-    const ports=card.ports.filter((_,n)=>portGroup(n)===net.group);
+    const ports=card.interfaces.filter((_,n)=>portGroup(n)===net.group);
     const count=ports.filter(s=>s==='UP').length, unknown=ports.includes('UNKNOWN');
-    const summary=(net.group===1?'0/1–8':'1/8')+' · '+(unknown?'?':count===ports.length?'✓ '+count+'/'+ports.length:'✕ '+(ports.length-count));
-    const firstDown=card.ports.findIndex((s,k)=>portGroup(k)===net.group&&s==='DOWN');
+    const summary=net.group===3?['1/8','1/9'].map((p,k)=>p+' '+symbol[ports[k]]).join(' · '):'0/1–8'+' · '+(unknown?'?':count===ports.length?'✓ '+count+'/'+ports.length:'✕ '+(ports.length-count));
+    const firstDown=card.interfaces.findIndex((s,k)=>portGroup(k)===net.group&&s==='DOWN');
     const caps=labels.filter((_,k)=>portGroup(k)===net.group).map(p=>capText(card.links?.[p]));
-    const limit=new Set(caps).size===1?'单口标称 '+caps[0]:'按端口查看';
+    const limit=net.group===1?physicalText:new Set(caps).size===1?'单口速率 '+caps[0]:'按接口查看';
     node(narrow?(net.p===1?93:297):686,narrow?635:net.y,136,net.title,summary,unknown?'unknown':net.group===1?'ub':'eth',
-      ()=>selectPort(card,firstDown>=0?firstDown:net.p),bandwidthMode?(net.group===1&&reduced.length?'标称 '+limit.replace('单口标称 ',''):limit):null);
+      ()=>selectPort(card,firstDown>=0?firstDown:net.p),bandwidthMode?limit:null);
   }
   for(const c of cards){
     const [cx,cy]=points[c.id];
@@ -639,7 +679,7 @@ function drawMap(card,i){
     const desc=label&&c.id!==active?label+' ↔ '+card.peers[label][1]:(label||'对端未知');
     const reading=c.id!==active&&label?card.links?.[label]:null;
     const display=bandwidthMode?(c.id===active?'当前卡 · '+labels[i]:reading?pairRate(reading):'未采集'):desc;
-    const third=bandwidthMode?(c.id===active?linkText[c.ports[i]]:reading?'标称 '+capText(reading):'—'):null;
+    const third=bandwidthMode?(c.id===active?linkText[c.interfaces[i]]:reading?physicalText:'—'):null;
     node(cx,cy,narrow?92:98,'NPU '+c.id,display,c.id===active?'selected':c.id===target?'peer':'npu',()=>{
       const back=label&&c.id!==active?labels.indexOf(card.peers[label][1]):i;
       showChip(c,back);
@@ -648,19 +688,19 @@ function drawMap(card,i){
   for(const drawFlag of flags)drawFlag();
   for(const args of breaks)markBreak(...args);
   $('map-source').textContent=(pairs.length?'对端来自驱动 atlas_850_1.json，已核对卡号与 UB 拓扑。点击连线查看该端口。':'未获得匹配的驱动拓扑，未绘制机内连线。')+
-    ' CPU 分支表示亲和关系。红色分支标示该卡与主机之间的带宽告警，未定位到具体物理端口。紫线和橙线仅示意所选卡的外部路径。黄色标签按协商速率换算，点击可切换降宽端口。';
+    ' CPU 分支按亲和核映射到 Socket，未采集 NUMA 节点或内存页落点。红色分支标示该卡与主机之间的带宽告警，未定位到具体物理端口。紫线和橙线仅示意所选卡的外部路径。黄色标签按协商速率换算，点击可切换降宽端口。';
 }
 function inspectPort(card,i){
   inspected=i;
-  const name=labels[i], info=card.links?.[name]||{}, group=portGroup(i), status=card.ports[i];
+  const name=labels[i], info=card.links?.[name]||{}, group=portGroup(i), status=card.interfaces[i];
   const peer=card.peers?.[name], dest=peer&&byId(peer[0]);
   $('inspect-card').value=String(card.id);
   const buttons=$('port-choices');
   if(buttons.dataset.id!==String(card.id)){
     buttons.replaceChildren();
     buttons.dataset.id=card.id;
-    card.ports.forEach((s,n)=>{
-      const btn=add(buttons,'button',labels[n],'pt choice '+s);
+    for(const base of [0,9])addInterfaces(buttons,card,base,(slot,n,s)=>{
+      const btn=add(slot,'button',labels[n],'pt choice '+s);
       bindPort(btn,card,n);
     });
   }
@@ -669,20 +709,18 @@ function inspectPort(card,i){
   add(head,'b','NPU '+card.id+' · '+name);
   add(head,'b',linkText[status],status==='UP'?'idle':status==='DOWN'?'busy':'other');
   function fact(key,value){add(facts,'dt',key);add(facts,'dd',value)}
-  fact('用途',['0 号口 · 对端待确认','原生 UB 出框 · CLOS','机内 Mesh · 直连','参数面 · UBoE'][group]);
+  fact('用途',usage(i));
   fact('介质',[info.kind,({Electrical:'电口',Optical:'光口'})[info.media]].filter(Boolean).join(' · ')||'未知');
-  bandwidthBox(info,status);
+  bandwidthBox(info,status,group);
   fact('协商速率',info.speed?info.speed+' Gbps'+(info.width?' · '+info.width:''):status==='DOWN'?'— 未连通':'未获取');
   fact('端口能力',info.capacity?info.capacity+' Gbps':'未获取');
-  fact('对端',dest?'NPU '+dest.id+' · '+peer[1]+'　'+linkText[dest.ports[labels.indexOf(peer[1])]]:'未确认');
+  fact('对端',dest?'NPU '+dest.id+' · '+peer[1]+'　'+linkText[dest.interfaces[labels.indexOf(peer[1])]]:'未确认');
   fact('主机互联',card.hostLink||'未获取');
   fact('CPU 亲和',card.affinity||'未获取');
-  const extra=card.links?.['1/9'];
-  if(extra) fact('额外接口','1/9 · '+extra.kind+' · '+linkText[extra.status]);
   const note=status==='DOWN'?'端口未连通。':reducedPorts(card).includes(name)?
     '端口降宽 · '+info.maxWidth+' → '+info.width+'，'+info.capacity+' → '+info.speed+' Gbps，当前单向速率 '+info.speed/8+' GB/s。':info.peakTX===0&&info.peakRX===0?'主机拷贝期间该口未观察到流量，无法确定峰值。':
     Number.isFinite(info.peakTX)?(group===0?'主机拷贝实测，TX 为卡到主机，RX 为主机到卡。物理对端未确认。':'Mesh 压测取本端单口峰值，非整卡拷贝吞吐。'):'没有匹配的压测记录。';
-  $('port-tip').textContent=note+(extra?' 1/9 为额外接口，未计入 18 口。':'');
+  $('port-tip').textContent=note;
   const go=$('peer-go');
   go.hidden=!dest;
   if(dest){
@@ -693,9 +731,9 @@ function inspectPort(card,i){
 }
 function selectPort(card,i){
   inspectPort(card,i);
-  const status=card.ports[i], group=portGroup(i);
-  const title='NPU '+card.id+' · '+labels[i]+' · '+names[group]+' · '+linkText[status];
-  const tips=['两个 Die 的 0 号口单独统计，未确认对端。',
+  const status=card.interfaces[i], group=portGroup(i);
+  const title='NPU '+card.id+' · '+labels[i]+' · '+usage(i)+' · '+linkText[status];
+  const tips=['P0 用途沿用架构图标注，具体流量路径未确认。',
     '原生 UB 出框互联，实际通信取决于选路和对端。',
     '机内 NPU 直连，端口号不代表对端 NPU 编号。','参数面端口，可用于 UBoE。'];
   const peer=card.peers?.[labels[i]], speed=card.links?.[labels[i]]?.speed;
@@ -707,7 +745,7 @@ function selectPort(card,i){
 }
 function bindPort(button,card,i,fromMatrix=false){
   button.dataset.target=card.id+'-'+i;
-  button.title='NPU '+card.id+' · '+labels[i]+' · '+names[portGroup(i)]+' · '+linkText[card.ports[i]];
+  button.title='NPU '+card.id+' · '+labels[i]+' · '+usage(i)+' · '+linkText[card.interfaces[i]];
   button.setAttribute('aria-label',button.title);
   button.setAttribute('aria-pressed','false');
   button.onclick=()=>{
@@ -721,27 +759,20 @@ matchMedia('(max-width:620px)').addEventListener('change',()=>{
 });
 function showChip(card,i=inspected){
   selectedId=card.id;
-  $('chip-title').textContent='NPU '+card.id+'  /  双 Die 端口图';
+  $('chip-title').textContent='NPU '+card.id+'  /  双 UDIE · 18 个物理端口';
   for(const tab of $('npu-tabs').children) tab.setAttribute('aria-pressed',String(+tab.dataset.id===card.id));
   for(const row of $('matrix').children) row.classList.toggle('selected',+row.dataset.id===card.id);
   for(const die of [0,1]){
     const view=$('die'+die);
     view.replaceChildren($('die-layout').content.cloneNode(true));
-    const states=card.ports.slice(die*9,die*9+9);
-    const count=s=>states.filter(v=>v===s).length;
-    view.querySelector('b').textContent='Die '+die;
-    const tally=view.querySelector('.die-name span');
-    tally.className='tally';
-    for(const s of ['UP','DOWN','UNKNOWN']){
-      if(s==='UNKNOWN'&&!count(s)) continue;
-      add(tally,'b',symbol[s]+' '+count(s),s).title=linkText[s];
-    }
+    view.querySelector('b').textContent='UDIE'+die+' · P0–P8';
+    view.querySelector('.die-name span').textContent=die?'P8 · 参数面':'P1–8 · 出框 UB';
     const cores=view.querySelector('.cores');
     for(let n=0;n<18;n++) add(cores,'i','');
     const rail=view.querySelector('.rail');
-    states.forEach((s,p)=>{
-      const i=die*9+p;
-      const btn=add(rail,'button',labels[i],'socket '+s);
+    addInterfaces(rail,card,die*9,(slot,i,s)=>{
+      const title=i===0?'H2D':i===9?'H2D(N)':labels[i];
+      const btn=add(slot,'button',title,'socket '+s);
       add(btn,'span',symbol[s]);
       bindPort(btn,card,i);
     });
@@ -749,6 +780,12 @@ function showChip(card,i=inspected){
   selectPort(card,i);
 }
 function render(data){
+  for(const c of data.cards){
+    const raw=c.ports||[];
+    const saved=raw.length===16?['UNKNOWN',...raw.slice(0,8),'UNKNOWN',...raw.slice(8)]:raw;
+    const states=labels.map((p,i)=>c.links?.[p]?.status||saved[i]||'UNKNOWN');
+    Object.defineProperty(c,'interfaces',{value:states,configurable:true});
+  }
   current=data;
   const bjTime=v=>new Date(v).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'});
   const peakGroups=[['主机口',data.hostPeakTime],['机内 Mesh',data.meshPeakTime]];
@@ -762,15 +799,12 @@ function render(data){
     (count||data.hostPeakTime||data.peakTime?' 单口峰值取 200 ms 窗口，TX、RX 分方向测量，不代表持续吞吐。':'')+
     ' 红叉表示链路未连通。黄色标签按协商速率换算当前单向速率。';
   const cards=data.cards;
-  // Mark unread zero ports as unknown when the server still uses 16 readings.
-  for(const c of cards) if(c.ports.length===16)
-    c.ports=['UNKNOWN',...c.ports.slice(0,8),'UNKNOWN',...c.ports.slice(8)];
   $('name').textContent=hostName(data.host);
   $('meta').textContent=[data.model,cards.length+' × '+data.chip,'主板 '+data.board].join('   ·   ');
   $('stamp').textContent=(snapshot?'离线快照':'采集完成')+' · '+new Date(data.finished).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})+' 北京时间';
   $('stats').replaceChildren();
   metric('估算空闲','NPU',cards.map(c=>c.state),'idle','busy','i');
-  names.forEach((name,k)=>metric(name,'UP',cards.flatMap(c=>c.ports.filter((_,i)=>portGroup(i)===k)),'UP','DOWN','u'));
+  names.forEach((name,k)=>metric(name,'UP',cards.flatMap(c=>c.interfaces.filter((_,i)=>portGroup(i)===k)),'UP','DOWN','u'));
   $('matrix').replaceChildren();
   $('npu-tabs').replaceChildren();
   $('inspect-card').replaceChildren();
@@ -797,22 +831,29 @@ function render(data){
     const state=add(tr,'td',states[c.state],c.state);
     state.title='健康状态 '+c.health;
     add(tr,'td',percent(c.util)); add(tr,'td',percent(c.free));
-    c.ports.forEach((s,i)=>{
-      const button=add(add(tr,'td',''),'button',symbol[s],'pt '+s);
-      bindPort(button,c,i,true);
-    });
+    for(let i=0;i<18;i++){
+      const cell=add(tr,'td','');
+      const slot=i===17?add(cell,'div','','eth-split'):cell;
+      for(const j of i===17?[17,18]:[i]){
+        const state=c.interfaces[j];
+        const button=add(slot,'button',symbol[state],'pt '+state);
+        bindPort(button,c,j,true);
+      }
+    }
   }
-  const focus=cards.find(c=>c.id===selectedId)||cards.find(c=>c.ports.includes('DOWN'))||
+  const focus=cards.find(c=>c.id===selectedId)||cards.find(c=>c.interfaces.includes('DOWN'))||
     cards.find(c=>reducedPorts(c).length)||cards.find(c=>hostWarnings[c.id]?.length)||cards[0];
-  const firstPort=focus.ports.indexOf('DOWN');
+  const firstPort=focus.interfaces.indexOf('DOWN');
   const preferred=reducedPorts(focus)[0]||(hostWarnings[focus.id]?.length?'0/0':
     labels.find(p=>focus.peers?.[p]&&Number.isFinite(focus.links?.[p]?.peakTX))||'0/0');
   showChip(focus,firstPort>=0?firstPort:labels.indexOf(preferred));
-  const unknown=cards.flatMap(c=>c.ports).filter(s=>s==='UNKNOWN').length;
-  message(unknown?unknown+' 个端口未返回有效结果，请检查 hccn_tool、timeout 及权限。':'',!!unknown);
+  const unknown=cards.flatMap(c=>c.interfaces).filter(s=>s==='UNKNOWN').length;
+  message(unknown?unknown+' 个接口未返回有效结果，请检查 hccn_tool、timeout 及权限。':'',!!unknown);
   $('report').hidden=false;
 }
-labels.forEach(name=>add($('ports'),'th',name));
+labels.slice(0,17).forEach(name=>add($('ports'),'th',name));
+const ethHeader=add(add($('ports'),'th',''),'div','','eth-split');
+for(const p of labels.slice(17))add(ethHeader,'span','ETH '+p);
 
 async function boot(){
   if(snapshot){

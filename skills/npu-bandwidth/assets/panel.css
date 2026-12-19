@@ -70,6 +70,7 @@
 .b-wide{display:none}.b-small{display:block}
 .b-mrow{grid-template-columns:repeat(5,1fr);min-height:30px}
 .b-compact{grid-template-columns:1.6fr 1.2fr .84fr 1fr .8fr .9fr;min-height:30px}
+.b-compact.b-head>:nth-child(3){white-space:normal;text-wrap:balance}
 .b-compact.b-head{border-top:1px solid var(--line)}
 .b-settings{grid-template-columns:repeat(2,1fr)}
 .b-label{font-size:12px}

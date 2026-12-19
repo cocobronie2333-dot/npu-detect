@@ -146,6 +146,19 @@ class TestWorkflow(unittest.TestCase):
             report.cli()
         return self.out.read_text(encoding="utf8")
 
+    def test_physical_peaks_are_independent_of_device_rate(self):
+        data = snapshot(0, measured=True)
+        data["cards"][0]["links"]["0/0"].update(speed=200, width="X2")
+        data["cards"][0]["links"]["1/1"]["capacity"] = 200
+        rows = report.report_rows(data)
+        self.assertEqual([r["cap"] for r in rows], [56, 56, 448, 448, 56, 3136])
+        for i in (0, 1, 4):
+            self.assertEqual(rows[i]["caps"], [56] * 8)
+        self.assertEqual(rows[0]["per"][0], 41)
+        self.assertEqual(rows[3]["value"], 320)
+        self.assertEqual(data["cards"][0]["links"]["0/0"]["capacity"], 400)
+        self.assertEqual(data["cards"][0]["links"]["0/0"]["speed"], 200)
+
     def test_default_and_explicit_read_modes(self):
         self.cli()
         self.assertEqual(self.measure.call_args.args[3], True)

@@ -27,6 +27,8 @@ SCENES = [
 ]
 MODES = ("H2D", "D2H", "all64")
 IDS = list(range(8))
+# Ascend 950 full-width UB port, one direction in decimal GB/s.
+UB_PORT_PEAK_GBPS = 112 * 4 / 8
 
 
 def read(path):
@@ -428,15 +430,10 @@ def report_rows(data):
         peak = link.get("peak" + d)
         return peak / 1000 if link.get("status") == "UP" and peak and peak > 0 else None
 
-    def cap(c, p):
-        return c["links"].get(p, {}).get("capacity", 0) / 8
-
-    def total(values):
-        return sum(values) if all(values) else None
-
     cards = data["cards"]
-    capacities = [cap(c, "0/0") for c in cards]
-    mesh = total([cap(c, "1/" + str(p)) for c in cards for p in range(1, 8)])
+    capacities = [UB_PORT_PEAK_GBPS] * len(cards)
+    # Each of eight ranks has seven outgoing Mesh ports, excluding self.
+    mesh = len(cards) * (len(cards) - 1) * UB_PORT_PEAK_GBPS
     bench = data.get("bench", {})
 
     def ave(mode):
@@ -446,7 +443,7 @@ def report_rows(data):
         return sum(ave(mode)) if mode in bench else None
 
     lo = min(IDS, key=lambda i: ave("D2H")[i]) if "D2H" in bench else 0
-    host = total(capacities)
+    host = sum(capacities)
     rows = [
         {
             "name": SCENES[i],
