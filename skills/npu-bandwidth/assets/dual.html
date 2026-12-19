@@ -164,7 +164,7 @@ th .eth-split span+span{border-left:1px solid #c5d4e5}
  <text x="530" y="5" fill="#bd1832" font-weight="600">! 带宽告警 · GB/s</text>
  <text x="681" y="5" fill="#bd1832" font-weight="600">✕ 未连通</text>
  <path d="M808 0h28" stroke="#208094" stroke-width="2.6" stroke-dasharray="6 4"/><text x="842" y="5">HCCS · 机内互联示意，状态和带宽未实测</text>
- <text x="1748" y="5" text-anchor="end">按 CPU 插槽分组，未测 NUMA。HCCL 分方向测量，URMA 双向合计。— 表示无读数。</text>
+ <text x="1748" y="5" text-anchor="end">CPU 按插槽分组，NUMA 见各机详情。HCCL 分方向测量，URMA 双向合计。— 表示无读数。</text>
 </g></svg></div>
 </section></section>
 
@@ -358,6 +358,14 @@ main{margin-top:12px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8p
   .die-name span{font-size:11px}.socket{min-height:32px}.cores{gap:3px}.ai{padding:7px 5px}
 }
 .topology{margin:0 22px 18px;border-radius:14px;border:1px solid var(--line);overflow:hidden}
+#numa-view{font-size:12px;color:#344f70;background:#f8fbff;padding:10px 15px;border-bottom:1px solid #dbe6f2;line-height:1.65}
+#numa-view b{font-size:13px;color:#15365d}
+#numa-view .numa-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:6px;margin:6px 0}
+#numa-view .numa-group{background:#fff;border:1px solid #dbe6f2;border-radius:7px;padding:5px 9px}
+#numa-view .numa-ranks{display:flex;flex-wrap:wrap;gap:3px 14px;font-variant-numeric:tabular-nums;color:#164c96}
+#numa-view .numa-ranks strong{color:#824009}
+#numa-view summary{cursor:pointer;color:#1c509d}
+#numa-view details div{font-variant-numeric:tabular-nums}
 .top-title{padding:13px 17px;background:#f6f9fd;border-bottom:1px solid var(--line)}
 .top-title b{font-size:16px}
 .top-body{display:grid;grid-template-columns:minmax(0,1fr) 316px}
@@ -613,6 +621,7 @@ th .eth-split span+span{border-left:1px solid #c5d4e5}
 </div>
 <div class="block links"><section class="topology" aria-label="整机拓扑">
   <div class="line top-title"><b>机内链路与端口</b><small id="map-summary"></small></div>
+  <div id="numa-view" role="region" aria-label="NUMA 亲和性与并发 D2H"></div>
   <details class="faults"><summary>未连通端口定位</summary><div id="fault-line" class="fault-line" aria-live="polite"></div></details>
       <div id="host-alerts" aria-label="各卡主机传输告警"></div></section></div>
 <div class="block ports"><section class="topology" aria-label="端口详情"><div class="top-body">
@@ -1020,7 +1029,10 @@ function drawMap(card,i){
   }
   for(const cpu of cpus){
     const affinities=[...new Set(cards.filter(c=>c.sockets?.includes(cpu.id)).map(c=>c.affinity))];
-    node(cpu.x,cpu.y,136,'CPU '+cpu.id,affinities.length===1&&affinities[0].length<14?'逻辑核 '+affinities[0]:'CPU 亲和组','cpu');
+    const members=cards.filter(c=>c.sockets?.includes(cpu.id));
+    const nodes=[...new Set(members.flatMap(c=>c.numaNodes||[]))];
+    const tag=members.every(c=>c.numaNodes?.length)&&nodes.length===1?' · NUMA '+nodes[0]:'';
+    node(cpu.x,cpu.y,136,'CPU '+cpu.id+tag,affinities.length===1&&affinities[0]?.length<14?'逻辑核 '+affinities[0]:'CPU 亲和组','cpu');
   }
   if(!cpus.length) node(narrow?185:80,narrow?33:84,136,'CPU · '+hostType,'亲和性未知','unknown');
   for(const c of cards){
@@ -1038,7 +1050,7 @@ function drawMap(card,i){
   for(const drawFlag of flags)drawFlag();
   for(const args of breaks)markBreak(...args);
   $('map-source').textContent=(pairs.length?'对端来自驱动 atlas_850_1.json，已核对卡号与 UB 拓扑。点击连线查看该端口。':'未获得匹配的驱动拓扑，未绘制机内连线。')+
-    ' CPU 分支按亲和核映射到 Socket，未采集 NUMA 节点或内存页落点。红色分支标示该卡与主机之间的带宽告警，未定位到具体物理端口。紫线和橙线仅示意所选卡的外部路径。';
+    ' CPU 分支按插槽分组，NUMA 标签表示亲和核所在节点。红色分支标示该卡与主机之间的带宽告警，未定位到具体物理端口。紫线和橙线仅示意所选卡的外部路径。';
 }
 function inspectPort(card,i){
   inspected=i;
@@ -1067,6 +1079,7 @@ function inspectPort(card,i){
   fact('对端',dest?'NPU '+dest.id+' · '+peer[1]+'　'+linkText[dest.interfaces[labels.indexOf(peer[1])]]:'未确认');
   fact('主机互联',card.hostLink||'未获取');
   fact('CPU 亲和',card.affinity||'未获取');
+  fact('亲和 NUMA',card.numaNodes?.length?card.numaNodes.join(' / '):'未获取');
   fact('NPU 地址',data[index].cards[card.id].addr)
   if(name===data[index].cards[card.id].port){
     const measured=pairTraffic[card.id]
@@ -1364,6 +1377,47 @@ function buildBench(data){
   reset.onclick=()=>{thresholds=[...data.limits];inputs.forEach((n,i)=>n.value=thresholds[i]);draw()};
   draw();
 }
+function renderNuma(data,formatTime){
+  const view=$('numa-view'), info=data.numa;
+  view.replaceChildren();
+  if(!info?.nodes?.length){
+    add(view,'span','NUMA 未采集，CPU 插槽仅表示亲和分组。');
+    return;
+  }
+  const trial=data.bench?.D2H, rates=trial?.averages;
+  add(view,'b','NUMA 亲和性 · '+info.nodes.length+' 个节点');
+  add(view,'span','　拓扑 '+formatTime(info.at)+(trial?.at?'　并发 D2H '+formatTime(trial.at)+' · GB/s':'')+'（北京时间）');
+  const groups=new Map();
+  for(const c of data.cards){
+    const key=c.numaNodes?.length?c.numaNodes.join(' / '):'未知';
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(c);
+  }
+  const grid=add(view,'div','','numa-groups');
+  for(const [key,cards] of groups){
+    const box=add(grid,'div','','numa-group');
+    const affinity=[...new Set(cards.map(c=>c.affinity))];
+    const sockets=[...new Set(cards.flatMap(c=>c.sockets||[]))];
+    const cores=affinity.length===1&&affinity[0]?' · 亲和核 '+affinity[0]:'';
+    add(box,'b','NUMA '+key+(sockets.length?' · CPU '+sockets.join(' / '):'')+cores);
+    const list=add(box,'div','','numa-ranks');
+    const measured=cards.map(c=>rates?.[c.id]).filter(Number.isFinite);
+    const min=measured.length===cards.length&&Math.min(...measured)<Math.max(...measured)?Math.min(...measured):null;
+    for(const c of cards){
+      const value=rates?.[c.id], low=value===min&&Number.isFinite(value)&&key!=='未知';
+      add(list,low?'strong':'span','Rank '+c.id+(Number.isFinite(value)?'　'+value.toFixed(2):'')+(low?' ↓':''));
+    }
+  }
+  if(info.comparison)add(view,'div',info.comparison);
+  add(view,'div',(rates?'↓ 表示组内最低值。':'')+'按 NPU 亲和核映射 Linux NUMA 节点，未记录主机缓冲区的实际内存页位置。');
+  const more=add(view,'details','');
+  const order=info.nodes.map(n=>n.id).join('、');
+  const distances=info.nodes.every(n=>n.distance?.length===info.nodes.length);
+  add(more,'summary','查看全部节点与逻辑核'+(distances?' · 距离按节点 '+order+' 排列（相对值）':''));
+  for(const n of info.nodes){
+    add(more,'div','NUMA '+n.id+' · CPU '+n.sockets.join(' / ')+' · 逻辑核 '+n.cpus+(distances?' · 距离 '+n.distance.join(' / '):''));
+  }
+}
 function render(data){
   for(const c of data.cards){
     const raw=c.ports||[];
@@ -1374,6 +1428,7 @@ function render(data){
   buildBench(data);root.querySelector('.top-title b').textContent=(index?'B':'A')+' · 整机拓扑';root.querySelector('.inspector b').textContent=(index?'B':'A')+' · 端口详情';
   current=data;
   const bjTime=v=>new Date(v).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'});
+  renderNuma(data,bjTime);
   const peakGroups=[['主机口',data.hostPeakTime],['机内 Mesh',data.meshPeakTime]];
   const measurements=peakGroups.map(([name,t])=>name+(t?'测于 '+bjTime(t):'未测')).join('，');
   const note=data.hostPeakTime||data.meshPeakTime?measurements+'（北京时间）。':

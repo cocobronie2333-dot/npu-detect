@@ -26,12 +26,62 @@ def parse_ports(output, ids):
 SUPPORTED = ("Ascend950DT", "Ascend950PR")
 
 
-def host_topology(client, ids, chip):
+def cpu_ranges(values):
+    runs = []
+    for cpu in sorted(values):
+        if runs and cpu == runs[-1][1] + 1:
+            runs[-1][1] = cpu
+        else:
+            runs.append([cpu, cpu])
+    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in runs)
+
+
+def cpu_topology(raw):
+    """Map logical CPUs independently to sockets and Linux NUMA nodes."""
+    sockets, nodes = {}, {}
+    for cpu, socket, node in re.findall(r"^(\d+),(\d+)(?:,(\d*|-))?$", raw, re.M):
+        sockets[int(cpu)] = int(socket)
+        if node.isdigit():
+            nodes[int(cpu)] = int(node)
+    distances = {int(i): list(map(int, row.split())) for i, row in
+                 re.findall(r"^DIST (\d+) ([0-9 ]+)$", raw, re.M)}
+    rows = []
+    for node in sorted(set(nodes.values())):
+        cpus = {c for c, n in nodes.items() if n == node}
+        row = dict(id=node, cpus=cpu_ranges(cpus), sockets=sorted({sockets[c] for c in cpus}))
+        rows.append(row)
+    # Only label distance columns when every online node is accounted for.
+    ids = [row["id"] for row in rows]
+    if sorted(distances) == ids and all(len(v) == len(ids) for v in distances.values()):
+        for row in rows:
+            row["distance"] = distances[row["id"]]
+    return sockets, nodes, rows
+
+
+def affinity_ids(value, mapping):
+    if not re.fullmatch(r"\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*", value):
+        return []
+    result = set()
+    for first, last in re.findall(r"(\d+)(?:-(\d+))?", value):
+        a, b = int(first), int(last or first)
+        if a > b or b - a >= len(mapping):
+            return []
+        for cpu in range(a, b + 1):
+            if cpu not in mapping:
+                return []
+            result.add(mapping[cpu])
+    return sorted(result)
+
+
+def host_topology(client, ids, chip, *, numa=None):
     # Affinity and the host interconnect are distinct from the port-to-peer map.
     command = r"""export LC_ALL=C
 npu-smi info -m 2>/dev/null
 npu-smi info -t topo 2>/dev/null
-lscpu -p=cpu,socket 2>/dev/null
+lscpu -p=cpu,socket,node 2>/dev/null || lscpu -p=cpu,socket 2>/dev/null
+for d in /sys/devices/system/node/node[0-9]*; do
+    if [ -r "$d/distance" ]; then echo "DIST ${d##*node} $(cat "$d/distance")"; fi
+done
 export LD_LIBRARY_PATH=/usr/local/Ascend/cann/lib64:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64/driver:$LD_LIBRARY_PATH
 export ASCEND_SLOG_PRINT_TO_STDOUT=1 ASCEND_GLOBAL_LOG_LEVEL=3
 timeout 6s python3 -B - 2>/dev/null <<'PY' | grep '^HOSTLINK '
@@ -45,7 +95,9 @@ for i in range(8):
 PY"""
     raw = read(client, command, 18)
     meta = {i: {} for i in ids}
-    sockets = {int(k): int(v) for k, v in re.findall(r"^(\d+),(\d+)$", raw, re.M)}
+    sockets, nodes, rows = cpu_topology(raw)
+    if numa is not None and rows:
+        numa.update(nodes=rows, at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
     identity = set()
     for line in raw.splitlines():
         fields = line.split()
@@ -62,9 +114,8 @@ PY"""
         if i not in meta or len(fields) != 10 or not re.fullmatch(r"[\d,-]+", fields[9]):
             continue
         meta[i]["affinity"] = fields[9]
-        meta[i]["sockets"] = sorted({socket for cpu, socket in sockets.items()
-                                     if any(int(a) <= cpu <= int(b or a)
-                                            for a, b in re.findall(r"(\d+)(?:-(\d+))?", fields[9]))})
+        meta[i]["sockets"] = affinity_ids(fields[9], sockets)
+        meta[i]["numaNodes"] = affinity_ids(fields[9], nodes)
         meta[i]["ubPeers"] = [j for j, link in enumerate(fields[1:9]) if link == "UB"]
     if identity == set(range(8)):
         raw = read(client, "head -c 32000 /usr/local/Ascend/driver/topo/950/atlas_850_1.json 2>/dev/null")
@@ -211,6 +262,8 @@ def collect_links(client, cards, processes, host=None):
                      "free": card["hbm_free_percent"], "health": card["health"]})
     data = {"model": product, "chip": chip[1], "board": main[1], "cards": rows,
             "finished": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    if numa:
+        data["numa"] = numa
     if host:
         attach_peaks(data, host)
     return data

@@ -300,5 +300,30 @@ class TestWorkflow(unittest.TestCase):
         )
 
 
+
+class NumaTests(unittest.TestCase):
+    def test_two_nodes_on_same_socket(self):
+        raw = ("0,1,2\n1,1,2\n2,1,3\n3,1,3\nDIST 2 10 15\nDIST 3 15 10\n"
+               "NPU0 X UB UB UB UB UB UB UB 2-3\nNPU1 UB X UB UB UB UB UB UB 0,2-3\n")
+        info = {}
+        with patch.object(targets.ub_links, "read", return_value=raw):
+            cards = targets.ub_links.host_topology(None, [0, 1], "Ascend950PR", numa=info)
+        self.assertEqual(cards[0]["sockets"], [1])
+        self.assertEqual(cards[0]["numaNodes"], [3])
+        self.assertEqual(cards[1]["numaNodes"], [2, 3])
+        self.assertEqual(info["nodes"][1], dict(id=3, cpus="2-3", sockets=[1], distance=[15, 10]))
+
+    def test_partial_or_legacy_cpu_map(self):
+        for raw in ("0,1\n1,1\n", "0,1,3\n1,1,\n", "0,1,3\n1,1,-\n"):
+            with patch.object(targets.ub_links, "read", return_value=raw + "NPU0 X UB UB UB UB UB UB UB 0-1\n"):
+                card = targets.ub_links.host_topology(None, [0], "Ascend950PR")[0]
+            self.assertEqual(card["sockets"], [1])
+            self.assertEqual(card["numaNodes"], [])
+
+    def test_incomplete_distances(self):
+        _, _, rows = targets.ub_links.cpu_topology("0,0,1\n2,0,1\nDIST 1 15 10\n")
+        self.assertEqual(rows, [dict(id=1, cpus="0,2", sockets=[0])])
+
+
 if __name__ == "__main__":
     unittest.main()
