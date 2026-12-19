@@ -1,5 +1,40 @@
 // Only per-rank host metrics can be shown on an individual CPU branch.
 let hostWarnings={};
+function addPortReferences(root,data){
+  const cards=data.cards;
+  const hosts=cards.map(c=>c.links?.['0/0']);
+  const mesh=cards.flatMap(c=>Array.from({length:7},(_,i)=>c.links?.['1/'+(i+1)]));
+  const maxRate=values=>{
+    const measured=values.filter(Number.isFinite);
+    return measured.length?(Math.max(...measured)/1000).toFixed(2):'未测';
+  };
+  const ports=[...hosts,...mesh].filter(p=>p?.capacity>0);
+  const rates=[...new Set(ports.map(p=>p.capacity/8))].sort((a,b)=>a-b);
+  const nominal=rates.length?rates.join(' / '):'未知';
+  const peakMesh=maxRate(mesh.flatMap(p=>[p?.peakTX,p?.peakRX]));
+  const peakH2D=maxRate(hosts.map(p=>p?.peakRX));
+  const physical=112*4/8;
+  const estimate=(physical*120/128*6656/6696).toFixed(2);
+  const section=add(root,'section','','port-refs');
+  section.setAttribute('aria-label','单口带宽口径');
+  add(section,'h3','单口带宽参考 · 单向 GB/s');
+  const list=add(section,'dl','','ref-list');
+  for(const [title,value,usage] of [
+    ['SerDes 物理峰值',physical,'芯片规格 · x4'],
+    ['数据链路层理论峰值*',estimate,'协议效率估算'],
+    ['设备上报速率',nominal,'标称值 · 降宽对照'],
+    ['Mesh 实测峰值',peakMesh,'机内单口 TX / RX'],
+    ['H2D 实测峰值',peakH2D,'主机口 0/0 RX']
+  ]){
+    const item=add(list,'div','');
+    add(item,'dt',title);
+    add(item,'dd',value);
+    add(item,'dd',usage,'ref-use');
+  }
+  add(section,'p','* 数据链路层按 112 Gbps × 4、RS(128,120) 和 AMCTL 示例周期估算。实测取本机已采样单口的最大值。');
+  add(section,'p','利用率和告警以设备上报的标称带宽为基准。单卡巡检汇总取 8 卡峰值中的最低值。');
+}
+
 function buildBench(data){
   const root=$('bw6'),rows=data.results;
   root.replaceChildren();
@@ -32,10 +67,12 @@ function buildBench(data){
   const warning=add(root,'div','','b-summary');
   warning.setAttribute('aria-live','polite');
   const grid=add(root,'div','','b-grid');
+  addPortReferences(root,data);
   const foot=add(root,'div','','b-foot');
   const details=add(foot,'details','','b-detail');
   add(details,'summary','测量口径与各轮数据');
   const meta=add(details,'div','','b-meta');
+  add(meta,'p','单口物理峰值为 112 × 4 ÷ 8 = 56 GB/s。数据链路层按 56 × 120/128 × 6656/6696 ≈ 52.19 GB/s 估算，实际物理层速率、纠错配置和对齐周期未核验。400 Gbps 折算为 50 GB/s，标称值仅作参考。');
   add(meta,'p','本次测试 Rank 0–7 对应同编号的逻辑 NPU。单卡汇总取各卡最低峰值，并发汇总取整机吞吐。阈值为自定义利用率，使用未舍入的数值判定。红色 ! 标示低于阈值的卡。');
   [0,1,2,3,5].forEach(i=>{
     const r=rows[i],rounds=data.bench?.[({2:'H2D',3:'D2H',5:'all64'})[i]]?.totals;
@@ -43,7 +80,7 @@ function buildBench(data){
   });
   add(meta,'p','单卡取 0/0 端口的 200 ms 峰值读数，H2D 为 RX，D2H 为 TX。每卡均参与告警判断。');
   add(meta,'p','8 卡并发使用共同计时区间，取三轮整机吞吐均值。最慢卡取每卡三轮均值中的最小值。');
-  add(meta,'p','AlltoAll 每个对端 64 MiB，取三轮最佳跨卡有效吞吐，仅计发送，排除本卡。理论带宽按 56 个单向端口求和。');
+  add(meta,'p','AlltoAll 每个对端 64 MiB，取三轮最佳跨卡有效吞吐，仅计发送，排除本卡。设备标称带宽按 56 个单向端口求和。');
   add(foot,'small','单卡汇总取最低值 · 并发汇总为整机值 · 点击 Rank 查看拓扑');
   if(data.notice)add(root,'div',data.notice,'b-note');
   if(data.diagnostic)add(root,'div',data.diagnostic,'b-note');
@@ -127,7 +164,7 @@ function buildBench(data){
     const head=add(desktop,'div','','b-row b-head');
     add(head,'span','场景 · GB/s');
     data.cards.forEach(c=>rankLabel(head,c,hits.has(c.id)));
-    ['汇总','理论','利用率','告警线','判定'].forEach(x=>add(head,'span',x));
+    ['汇总','标称','利用率','告警线','判定'].forEach(x=>add(head,'span',x));
     const mobile=add(grid,'div','','b-small');
     const mh=add(mobile,'div','','b-mrow b-head');
     ['GB/s',...titles.slice(0,4)].forEach(x=>add(mh,'span',x));
@@ -137,7 +174,7 @@ function buildBench(data){
       for(let i=0;i<4;i++)cell(mr,i,c.id);
     });
     const mini=add(mobile,'div','','b-compact b-head');
-    ['场景','汇总','理论','利用率','阈值','判定'].forEach(x=>add(mini,'span',x));
+    ['场景','汇总','标称','利用率','阈值','判定'].forEach(x=>add(mini,'span',x));
     info.forEach(({v,cap,lim,status,verdict},i)=>{
       const full=add(desktop,'div','','b-row b-'+status);
       const small=add(mobile,'div','','b-compact b-'+status);

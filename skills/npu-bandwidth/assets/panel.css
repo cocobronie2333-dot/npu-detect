@@ -6,6 +6,21 @@
 .b-top,.b-title,.b-tools,.b-summary,.b-foot,.b-span{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 .b-top,.b-foot{justify-content:space-between}
 .b-top{margin-bottom:7px}
+.port-refs{margin:10px 0 8px;color:#243d59;font-size:12px;line-height:1.55;container-type:inline-size}
+.port-refs h3{font:600 13px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;margin:0 0 5px;color:#25486b}
+.port-refs .ref-list{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:1px;background:#dce7f0;margin:0 0 6px;border:1px solid #dce7f0;border-radius:8px;overflow:hidden}
+.port-refs .ref-list>div{padding:8px 4px;text-align:center;background:#f5f9fd}
+.port-refs .ref-list>div:nth-child(n+4){background:#effaf7}
+.port-refs dt{font-weight:600}
+.port-refs dd{margin:0;font-size:18px;line-height:1.45;font-weight:700;color:#21529d}
+.port-refs .ref-list>div:nth-child(n+4) dd:first-of-type{color:#087460}
+.port-refs .ref-use,.port-refs p{color:#52677e;font-size:11.5px;font-weight:400;margin:0}
+@container(max-width:590px){
+  .port-refs .ref-list{grid-template-columns:1fr}
+  .port-refs .ref-list>div{display:grid;grid-template-columns:1.05fr .64fr 1fr;align-items:center;text-align:left;padding:4px 7px;gap:3px}
+  .port-refs .ref-use{text-align:right}
+  .port-refs dd{font-size:15px;text-align:center}
+}
 .b-title h2{font-size:16px}
 .b-badge,.b-result{font-size:12px;padding:2px 8px;border-radius:5px}
 .b-badge,.b-summary{color:var(--tone);background:var(--badge)}

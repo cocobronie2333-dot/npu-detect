@@ -133,6 +133,7 @@ main{margin-top:12px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8p
 #map [role=button]:hover rect,#map [role=button]:focus-visible rect{stroke:#2563eb;stroke-width:2.5}
 .map-key{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:12px;color:#465b74;padding:5px 16px 12px}
  .map-key span:before{content:'';display:inline-block;vertical-align:middle;width:18px;margin-right:5px;border-top:3px solid var(--key)}
+.map-key .hccs-key:before{border-top-style:dashed}
 .map-key b{font-size:12px;font-weight:600}
 .map-key .cross{color:#bd1832}
 .map-key .slow,.fault-line .slow{color:#805000;background:#fff4c6;border:1px solid #dfad27;border-radius:5px;padding:2px 6px}
@@ -210,7 +211,7 @@ main{margin-top:12px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8p
       </div>
       <div id="host-alerts" aria-label="各卡主机传输告警"></div>
       <svg id="map" viewBox="0 0 700 356" role="group" aria-label="选择 NPU 切换机内链路，选择外网查看端口"></svg>
-      <div class="map-key"><span style="--key:#2863d3">CPU 亲和性</span><span style="--key:#079775">机内 Mesh</span><span style="--key:#8246c5">UB 出框</span><span style="--key:#df6b17">以太网</span><b class="cross">! 带宽告警 · GB/s</b><b class="cross">✕ 未连通</b><b class="slow">降宽</b></div>
+      <div class="map-key"><span style="--key:#2863d3">CPU 亲和性</span><span class="hccs-key" style="--key:#208094" hidden>HCCS · 机内示意，状态和带宽未实测</span><span style="--key:#079775">机内 Mesh</span><span style="--key:#8246c5">UB 出框</span><span style="--key:#df6b17">以太网</span><b class="cross">! 带宽告警 · GB/s</b><b class="cross">✕ 未连通</b><b class="slow">降宽</b></div>
     </div>
     <aside class="inspector">
       <div class="line"><b>端口详情</b><select id="inspect-card" aria-label="端口详情选择 NPU"></select></div>
@@ -382,7 +383,7 @@ function bandwidthBox(info,status){
   for(const [title,value] of [
     ['实测发送峰值 TX',status==='DOWN'?'— 未连通':rate(info,'TX')],
     ['实测接收峰值 RX',status==='DOWN'?'— 未连通':rate(info,'RX')],
-    ['单向理论带宽',capText(info)]
+    ['设备标称带宽',capText(info)]
   ]){
     const row=add(box,'div','','rate-row');
     add(row,'span',title);add(row,'b',value);
@@ -480,6 +481,31 @@ function drawMap(card,i){
   }
   // One affinity bus per socket. It represents placement, not CPU port wiring.
   const cpus=sockets.slice(0,2).map((id,n)=>({id,x:narrow?195:78,y:narrow?(n?524:34):(n?346:106),bus:narrow?(n?478:80):(n?438:14)}));
+  // HCCS is a server architecture annotation. No link telemetry is collected here.
+  const showHccs=sockets.length===2 && current.model==='Atlas 850E';
+  document.querySelector('.hccs-key').hidden=!showHccs;
+  if(showHccs){
+    const [a,b]=cpus;
+    const label='CPU '+a.id+' ↔ CPU '+b.id+' · HCCS 互联示意，链路状态和带宽未实测';
+    const g=shape('g',{class:'hccs',role:'img','aria-label':label},svg);
+    shape('title',{},g,label);
+    const ink='#12677b',stroke='#208094';
+    const mid=(a.y+b.y)/2;
+    if(narrow) svg.setAttribute('viewBox','-36 0 426 672');
+    const x=narrow?-17:a.x;
+    const top=narrow?a.y:a.y+24, bottom=narrow?b.y:b.y-24;
+    const path=narrow?'M '+(a.x-68)+' '+top+' H '+x+' V '+bottom+' H '+(b.x-68):
+      'M '+x+' '+top+' V '+bottom;
+    shape('path',{d:path,fill:'none',stroke,'stroke-width':2.6,'stroke-dasharray':'6 4','stroke-linejoin':'round'},g);
+    for(const y of [top,bottom]){
+      const angle=narrow?0:y===top?-90:90;
+      shape('path',{transform:'translate('+(narrow?a.x-68:x)+' '+y+') rotate('+angle+')',d:'M0 0 L-9 -4.5 V4.5 Z',fill:stroke},g);
+    }
+    const badge=shape('g',{transform:'translate('+x+' '+mid+')'+(narrow?' rotate(-90)':'')},g);
+    shape('rect',{x:-49,y:-17,width:98,height:34,rx:7,fill:'#eaf7f9',stroke:'#96c7cf'},badge);
+    shape('text',{x:0,y:-2,'text-anchor':'middle',fill:ink,'font-size':14,'font-weight':700},badge,'HCCS');
+    shape('text',{x:0,y:11,'text-anchor':'middle',fill:ink,'font-size':11},badge,'示意 · 未实测');
+  }
   const tint={cpu:'#2863d3',ub:'#8246c5',eth:'#df6b17',down:'#c41939'};
   for(const cpu of cpus){
     const members=cards.filter(c=>c.sockets?.includes(cpu.id));
@@ -590,7 +616,7 @@ function drawMap(card,i){
     line.setAttribute('class','edge-hit');
     line.onclick=()=>showChip(src,labels.indexOf(port));
     shape('title',{},line,'NPU '+e.a+' · '+e.port+' ↔ NPU '+e.b+' · '+e.other+'　'+linkText[e.status]+
-      '\nNPU '+src.id+' 峰值 TX '+rate(reading,'TX')+' · RX '+rate(reading,'RX')+' · 理论 '+capText(reading));
+      '\nNPU '+src.id+' 峰值 TX '+rate(reading,'TX')+' · RX '+rate(reading,'RX')+' · 标称 '+capText(reading));
   }
   for(const cpu of cpus){
     const affinities=[...new Set(cards.filter(c=>c.sockets?.includes(cpu.id)).map(c=>c.affinity))];
@@ -603,9 +629,9 @@ function drawMap(card,i){
     const summary=(net.group===1?'0/1–8':'1/8')+' · '+(unknown?'?':count===ports.length?'✓ '+count+'/'+ports.length:'✕ '+(ports.length-count));
     const firstDown=card.ports.findIndex((s,k)=>portGroup(k)===net.group&&s==='DOWN');
     const caps=labels.filter((_,k)=>portGroup(k)===net.group).map(p=>capText(card.links?.[p]));
-    const limit=new Set(caps).size===1?'单口理论 '+caps[0]:'按端口查看';
+    const limit=new Set(caps).size===1?'单口标称 '+caps[0]:'按端口查看';
     node(narrow?(net.p===1?93:297):686,narrow?635:net.y,136,net.title,summary,unknown?'unknown':net.group===1?'ub':'eth',
-      ()=>selectPort(card,firstDown>=0?firstDown:net.p),bandwidthMode?(net.group===1&&reduced.length?'标称 '+limit.replace('单口理论 ',''):limit):null);
+      ()=>selectPort(card,firstDown>=0?firstDown:net.p),bandwidthMode?(net.group===1&&reduced.length?'标称 '+limit.replace('单口标称 ',''):limit):null);
   }
   for(const c of cards){
     const [cx,cy]=points[c.id];
@@ -613,7 +639,7 @@ function drawMap(card,i){
     const desc=label&&c.id!==active?label+' ↔ '+card.peers[label][1]:(label||'对端未知');
     const reading=c.id!==active&&label?card.links?.[label]:null;
     const display=bandwidthMode?(c.id===active?'当前卡 · '+labels[i]:reading?pairRate(reading):'未采集'):desc;
-    const third=bandwidthMode?(c.id===active?linkText[c.ports[i]]:reading?'理论 '+capText(reading):'—'):null;
+    const third=bandwidthMode?(c.id===active?linkText[c.ports[i]]:reading?'标称 '+capText(reading):'—'):null;
     node(cx,cy,narrow?92:98,'NPU '+c.id,display,c.id===active?'selected':c.id===target?'peer':'npu',()=>{
       const back=label&&c.id!==active?labels.indexOf(card.peers[label][1]):i;
       showChip(c,back);
@@ -654,7 +680,7 @@ function inspectPort(card,i){
   const extra=card.links?.['1/9'];
   if(extra) fact('额外接口','1/9 · '+extra.kind+' · '+linkText[extra.status]);
   const note=status==='DOWN'?'端口未连通。':reducedPorts(card).includes(name)?
-    '端口降宽 · '+info.maxWidth+' → '+info.width+'，'+info.capacity+' → '+info.speed+' Gbps，单向理论上限 '+info.speed/8+' GB/s。':info.peakTX===0&&info.peakRX===0?'主机拷贝期间该口未观察到流量，无法确定峰值。':
+    '端口降宽 · '+info.maxWidth+' → '+info.width+'，'+info.capacity+' → '+info.speed+' Gbps，当前单向速率 '+info.speed/8+' GB/s。':info.peakTX===0&&info.peakRX===0?'主机拷贝期间该口未观察到流量，无法确定峰值。':
     Number.isFinite(info.peakTX)?(group===0?'主机拷贝实测，TX 为卡到主机，RX 为主机到卡。物理对端未确认。':'Mesh 压测取本端单口峰值，非整卡拷贝吞吐。'):'没有匹配的压测记录。';
   $('port-tip').textContent=note+(extra?' 1/9 为额外接口，未计入 18 口。':'');
   const go=$('peer-go');
@@ -734,7 +760,7 @@ function render(data){
   }).length,0);
   $('peak-note').textContent=note+' Mesh 本端 TX/RX 读数覆盖 '+count+'/56 个端口。'+
     (count||data.hostPeakTime||data.peakTime?' 单口峰值取 200 ms 窗口，TX、RX 分方向测量，不代表持续吞吐。':'')+
-    ' 红叉表示链路未连通。黄色标签按协商速率换算单向理论上限。';
+    ' 红叉表示链路未连通。黄色标签按协商速率换算当前单向速率。';
   const cards=data.cards;
   // Mark unread zero ports as unknown when the server still uses 16 readings.
   for(const c of cards) if(c.ports.length===16)
