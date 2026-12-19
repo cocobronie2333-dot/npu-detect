@@ -1,13 +1,28 @@
 ---
 name: npu-bandwidth
-description: 用 npu-detect 为一台或两台 Atlas 850E（八卡 Ascend 950DT 或 950PR）自动执行带宽巡检并生成离线交互 HTML。支持主机拷贝、机内 Mesh、跨机 HCCL 收发、URMA、16 卡 AllReduce 验证，以及显式只读、历史报告和断点续测。
+description: 使用 npu-detect 巡检一台、两台或四台 950DT / 950PR，测 CPU 间 HCCS、NUMA、八卡 H2D/D2H、Mesh、UB、UBoE、HCCL 和 URMA。为 Agent 生成按阶段和方向的 TODO，检查缺测、续测、掉卡诊断及 HTML/CSV 报告。
 ---
 
 # NPU 带宽巡检
 
-用户提供目标并要求测带宽、巡检或生成报告时，一次调用自动完成所有适用测试、缺项检查和 HTML 交付，无需逐项请求补测。只问原理、解读报告或修改展示时不启动压测。
+## Agent 先建立任务，交付前核对缺项
 
-## 运行
+用户要求巡检或带宽实测时，先读 [Agent TODO](references/agent-todo.md)。用 `scripts/inspection.py` 生成当前任务的逐机、逐路径清单，再由 Agent 执行与续测。只解读现有结果、改版或发布时不启动新负载。按用户指定范围执行，完整实测才覆盖全部项目。不要要求用户手工测试、填表或逐项提醒。
+
+```powershell
+$python = 'D:\workspace\NPUDetect\.venv\Scripts\python.exe'
+$inspect = "$HOME\.codex\skills\npu-bandwidth\scripts\inspection.py"
+$job = @('--target','192.0.2.11','--target','192.0.2.12','--target','192.0.2.13','--target','192.0.2.14','--scope','full','--out','.\inspection-01')
+& $python -B $inspect @job
+```
+
+以上命令只生成计划。替换为实际目标和独立目录。已获实测授权时直接执行 `& $python -B $inspect @job --execute`。读 TODO.md 并处理剩余项目，断点续测用 `--resume`，最后用 `--check` 离线复核。退出码 2 表示还有缺项。路径专测、故障判断和最终交付由 Agent 按清单继续完成。
+
+- `--scope hccs` 只测 [CPU 插槽间 HCCS](references/hccs.md)。两档线程、三轮单向和同时双向、PA 方向和逐页校验。不会启动 NPU 压测。
+- `--scope local` 只做每台八卡机内测试，`--scope fabric` 只做跨机流程。双机或四机先读 [跨机验证](references/fabric.md)，按路径处理所有缺测卡。EP32 验证单独指定。故障按 [恢复流程](references/recovery.md) 先查告警，复位与清理须单独授权。
+- `--scope full` 为完整巡检。自动执行 CPU、各台机内与适用的双机阶段，每阶段保存状态。不能用 HCCL 自动替代原生 UB 或 UBoE 专测。全量需要兼容设备、空闲窗口和相应权限。受阻也交付现有结果及原因。
+
+## 既有单机与双机专项入口
 
 入口为本技能的 `scripts/report.py`。依赖 Python 3.10+、[npu-detect](https://github.com/cocobronie2333-dot/npu-detect) 及其 requirements.txt。仓库内直接定位项目根目录。独立安装时查找 `D:\workspace\npu-detect` 或 `D:\workspace\NPUDetect`，其他位置使用 `--project`。机器配置沿用项目默认位置或 `NPU_CONFIG_FILE`。校验 SSH known_hosts，首次连接核实主机指纹。不输出口令、密钥或完整配置。
 
@@ -16,11 +31,11 @@ description: 用 npu-detect 为一台或两台 Atlas 850E（八卡 Ascend 950DT 
 ```powershell
 $python = 'D:\workspace\npu-detect\.venv\Scripts\python.exe'
 $report = "$HOME\.codex\skills\npu-bandwidth\scripts\report.py"
-& $python -B $report --target 192.0.2.11
-& $python -B $report --target 192.0.2.11 --target 192.0.2.12
+& $python -B $report --measure --target 192.0.2.11
+& $python -B $report --measure --target 192.0.2.11 --target 192.0.2.12
 ```
 
-- 默认实时全量测量，即使已有完整缓存也重新测。兼容原 `--measure` 和 `--port-peaks`。只在用户授权范围和可用测试窗口内占用设备，已有授权无需逐项确认。
+- 仓库专项入口默认实时测 NPU。带有本地兼容标记 `assets/read-default` 的安装目录保持旧版单机无参数只读行为。为避免不同安装版本的默认行为差异，实测显式加 `--measure`，只读加 `--topology-only`。专项入口不含 CPU 负载。兼容原 `--measure` 和 `--port-peaks`。只在用户授权范围和可用测试窗口内占用设备，已有授权无需逐项确认。
 - 明确要求只看实时拓扑用 `--topology-only`。单机仅观察当前流量用 `--observe`。两者不执行合成负载，不覆盖历史实测。
 - 明确要求离线、历史、禁止联网、只调整阈值或报告样式时用 `--offline` 或直接编辑指定 HTML。离线模式不登录设备，双机优先读取对应顺序的双机快照。只有两份单机快照时，跨机结果保留未测。
 - 中断恢复或仅补齐缺项用 `--resume`。自动检查目标、机型、卡号、拓扑、端口状态及速率，跨机还校验两端网卡和地址。只复用匹配且通过完整性检查的阶段。复查连通性，缺失或不匹配的阶段自动重测。明确要求仅补单机 Mesh 用 `--mesh-only`，仅测六项用 `--skip-port-peaks`。
@@ -73,7 +88,7 @@ $report = "$HOME\.codex\skills\npu-bandwidth\scripts\report.py"
 
 - 每卡按 18 个物理端口展示，UDIE0、UDIE1 各 P0–P8。UDIE0 P0 为 H2D，P1–P8 为出框 UB。UDIE1 P0 为 H2D(N)，P1–P7 为机内 FullMesh，P8 参数面下分别展示 ETH 1/8 和 ETH 1/9。子接口独立显示 UP、DOWN 或未知，不增加物理端口数。H2D(N) 沿用架构图标签，不推断具体流量路径。CPU 分组使用 npu-smi 亲和核与 lscpu 的 Socket 映射，同时显示亲和核所在的 Linux NUMA 节点。
 
-- Atlas 850E 显示两个 CPU 插槽时，用青色双向虚线表示机内 HCCS 架构连接。链路状态和带宽未实测。双机图每台机器独立绘制，不跨机连接，不用 HCCL 实测值推断 HCCS 性能。
+- 双插槽图有 HCCS 实测时显示 48 线程/插槽的同时双向有效读带宽，每档结果另列。无数据时标为示意和未测。双机图每台机器独立绘制，不跨机连接，不用 HCCL 实测值推断 HCCS 性能。
 
 - 蓝线按实采 CPU 亲和关系分组，绿色为机内 Mesh，紫色和橙色分别示意所选卡的出框 UB 和以太网。外部路径不推断交换机，CPU 分支不代表已确认的物理端口映射。
 - 点击红叉定位断链，点击黄色标签切换降宽端口。降宽后的当前单向速率按协商 Gbps 除以 8 计算，不能当成实测值。

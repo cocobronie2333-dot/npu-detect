@@ -1,4 +1,4 @@
-﻿interface:
+interface:
   display_name: "NPU 带宽巡检"
-  short_description: "Atlas 850E 单机与双机全量带宽巡检、16 卡集合通信校验与交互报告"
-  default_prompt: "用 $npu-bandwidth 为指定的一台或两台服务器自动完成适用的带宽测试、缺项检查及交互 HTML 报告。"
+  short_description: "四机带宽巡检、HCCS 与 NUMA 实测、跨机路径核对和缺项续测"
+  default_prompt: "使用 $npu-bandwidth 为指定目标生成 Agent TODO，按授权范围自动测量 HCCS、机内及跨机带宽，核对缺项、续测和交付报告。"

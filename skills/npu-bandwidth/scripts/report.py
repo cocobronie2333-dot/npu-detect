@@ -693,7 +693,10 @@ def cli():
     if len(args.target) > 2:
         ap.error("最多指定两台机器。")
     dual = len(args.target) == 2
-    if not (args.observe or args.topology_only or args.offline or args.mesh_only or args.resume):
+    read_default = (not dual and (ASSETS/"read-default").is_file()
+                    and not any((args.measure,args.observe,args.topology_only,args.offline,
+                                 args.mesh_only,args.resume,args.port_peaks,args.skip_port_peaks)))
+    if not (read_default or args.observe or args.topology_only or args.offline or args.mesh_only or args.resume):
         args.measure = True
     if args.data_ips and (not dual or args.offline):
         ap.error("--data-ips 仅供双机在线使用")
@@ -756,6 +759,13 @@ def cli():
                 data["notice"] = "仅采集实时链路，未启动主动压测。"
             if args.observe:
                 observe(reports[0], hosts[0], monitor)
+        elif read_default:
+            data = reports[0]
+            if caches[0].exists():
+                cached = read(caches[0])
+                check(cached, hosts[0])
+                restore(data,cached)
+            data["notice"] = "实时拓扑，未启动压测。带宽仅使用匹配的历史记录。"
         elif not args.offline:
             if dual and reports[0]["chip"] != reports[1]["chip"]:
                 raise ValueError("双机型号不同，已停止。")

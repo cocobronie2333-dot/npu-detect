@@ -236,7 +236,7 @@ th .eth-split span+span{border-left:1px solid #c5d4e5}
       </div>
       <div id="host-alerts" aria-label="各卡主机传输告警"></div>
       <svg id="map" viewBox="0 0 700 356" role="group" aria-label="选择 NPU 切换机内链路，选择外网查看端口"></svg>
-      <div class="map-key"><span style="--key:#2863d3">CPU 插槽亲和</span><span class="hccs-key" style="--key:#208094" hidden>HCCS · 机内示意，状态和带宽未实测</span><span style="--key:#079775">机内 Mesh</span><span style="--key:#8246c5">UB 出框</span><span style="--key:#df6b17">以太网</span><b class="cross">! 带宽告警 · GB/s</b><b class="cross">✕ 未连通</b><b class="slow">降宽</b></div>
+      <div class="map-key"><span style="--key:#2863d3">CPU 插槽亲和</span><span class="hccs-key" style="--key:#208094" hidden>HCCS · 跨插槽有效读，缺测单列</span><span style="--key:#079775">机内 Mesh</span><span style="--key:#8246c5">UB 出框</span><span style="--key:#df6b17">以太网</span><b class="cross">! 带宽告警 · GB/s</b><b class="cross">✕ 未连通</b><b class="slow">降宽</b></div>
     </div>
     <aside class="inspector">
       <div class="line"><b>端口详情</b><select id="inspect-card" aria-label="端口详情选择 NPU"></select></div>
@@ -530,12 +530,13 @@ function drawMap(card,i){
   }
   // One affinity bus per socket. It represents placement, not CPU port wiring.
   const cpus=sockets.slice(0,2).map((id,n)=>({id,x:narrow?195:78,y:narrow?(n?524:34):(n?346:106),bus:narrow?(n?478:80):(n?438:14)}));
-  // HCCS is a server architecture annotation. No link telemetry is collected here.
-  const showHccs=sockets.length===2 && current.model==='Atlas 850E';
+  const hc=current.hccs?.['24'];
+  const hcText=hc?'双向 '+hc.duplex.toFixed(2)+' GB/s':'示意 · 未实测';
+  const showHccs=sockets.length===2 && (current.model==='Atlas 850E'||hc);
   document.querySelector('.hccs-key').hidden=!showHccs;
   if(showHccs){
     const [a,b]=cpus;
-    const label='CPU '+a.id+' ↔ CPU '+b.id+' · HCCS 互联示意，链路状态和带宽未实测';
+    const label='CPU '+a.id+' ↔ CPU '+b.id+' · HCCS '+hcText+(hc?' · CPU 0→1 '+hc.forward.toFixed(2)+' · 1→0 '+hc.reverse.toFixed(2)+' GB/s':'');
     const g=shape('g',{class:'hccs',role:'img','aria-label':label},svg);
     shape('title',{},g,label);
     const ink='#12677b',stroke='#208094';
@@ -553,7 +554,7 @@ function drawMap(card,i){
     const badge=shape('g',{transform:'translate('+x+' '+mid+')'+(narrow?' rotate(-90)':'')},g);
     shape('rect',{x:-49,y:-17,width:98,height:34,rx:7,fill:'#eaf7f9',stroke:'#96c7cf'},badge);
     shape('text',{x:0,y:-2,'text-anchor':'middle',fill:ink,'font-size':14,'font-weight':700},badge,'HCCS');
-    shape('text',{x:0,y:11,'text-anchor':'middle',fill:ink,'font-size':11},badge,'示意 · 未实测');
+    shape('text',{x:0,y:11,'text-anchor':'middle',fill:ink,'font-size':11},badge,hcText);
   }
   const tint={cpu:'#2863d3',ub:'#8246c5',eth:'#df6b17',down:'#c41939'};
   for(const cpu of cpus){
@@ -807,6 +808,9 @@ function renderNuma(data,formatTime){
     const key=c.numaNodes?.length?c.numaNodes.join(' / '):'未知';
     if(!groups.has(key))groups.set(key,[]);
     groups.get(key).push(c);
+  }
+  for(const record of Object.values(data.hccs||{})){
+    add(view,'div','HCCS · '+formatTime(record.at)+' · 每插槽 '+(record.threadsPerNode*2)+' 线程 · 0→1 '+record.forward.toFixed(2)+' · 1→0 '+record.reverse.toFixed(2)+' · 同时双向 '+record.duplex.toFixed(2)+' GB/s · 跨插槽有效读 · PA '+(record.confirmed?'方向已核对':'未确认'));
   }
   const grid=add(view,'div','','numa-groups');
   for(const [key,cards] of groups){
