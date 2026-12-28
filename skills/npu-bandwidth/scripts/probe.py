@@ -362,9 +362,11 @@ def alltoall():
 
 guard(True)
 try:
-    setup(ids)
+    setup(ids[::-1] if mode=="numa" and sys.argv[2]=="intervention" else ids)
     guard()
-    if mode == "mesh":
+    if mode == "numa":
+        numa_work(sys.argv[2])
+    elif mode == "mesh":
         alltoall()
     elif mode == "host":
         for d in ["H2D", "D2H"]:

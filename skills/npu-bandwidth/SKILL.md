@@ -1,6 +1,6 @@
 ---
 name: npu-bandwidth
-description: 使用 npu-detect 巡检一台、两台或四台 950DT / 950PR，测 CPU 间 HCCS、NUMA、八卡 H2D/D2H、Mesh、UB、UBoE、HCCL 和 URMA。为 Agent 生成按阶段和方向的 TODO，检查缺测、续测、掉卡诊断及 HTML/CSV 报告。
+description: 使用 npu-detect 巡检一台、两台或四台 950DT / 950PR，测 CPU 间 HCCS、NUMA、八卡 H2D/D2H、Mesh、UB、UBoE、HCCL 和 URMA。用并发组合、绑核和内存落页对照定位 D2H 慢卡。为 Agent 生成按阶段和方向的 TODO，检查缺测、续测、掉卡诊断及 HTML/CSV 报告。
 ---
 
 # NPU 带宽巡检
@@ -74,7 +74,7 @@ $report = "$HOME\.codex\skills\npu-bandwidth\scripts\report.py"
 
 ## 950PR 电压转换告警专项
 
-仅在用户明确要求带告警测六项时使用。先只读复查健康、当前事件、占用、逐卡板号、HBM 和 NUMA。混合板号自动按卡核验，板号或位置变化后不复用旧 NPU 峰值。普通模式、刷新和全量巡检保持原有健康检查。
+仅在用户明确要求带告警测六项或做下述并发 D2H 专项时使用。先只读复查健康、当前事件、占用、逐卡板号、HBM 和 NUMA。混合板号自动按卡核验，板号或位置变化后不复用旧 NPU 峰值。普通模式、刷新和全量巡检保持原有健康检查。
 
 ```powershell
 & $python -B $report --target 192.0.2.11 --verify-oem --measure --skip-port-peaks --diagnose-voltage
@@ -107,6 +107,8 @@ $report = "$HOME\.codex\skills\npu-bandwidth\scripts\report.py"
 - 每卡主机带宽低于巡检线时，CPU 分支标红并显示传输方向，点击告警查看该卡。D2H 为卡到主机，H2D 为主机到卡。整机并发或 AlltoAll 告警不能直接归因于某条物理链路。不要把带宽偏低描述成断链。
 
 ## NUMA 拓扑与并发 D2H
+
+- 当用户要求定位并发 D2H 慢卡时，Agent 按 [并发组合与内存落页对照](references/d2h-numa.md) 执行 `scripts/numa_d2h.py` 的 full 和 intervention 两阶段。仅对核验通过的 950PR 使用，单独保存三轮明细、分组、绑核与页位置，保留原巡检。用户明确授权带电压转换告警做本专项时才追加 `--diagnose-voltage`，沿用相同的健康检查和降级标记。不可由普通巡检自动放宽。
 
 - 只查 NUMA 时使用单机命令加 `--topology-only`，无需占卡压测。在线拓扑采集用 `npu-smi info -t topo` 的逐卡 CPU Affinity 对照 `lscpu -p=cpu,socket,node`，分别记录插槽和亲和节点。读取 sysfs 的 node*/distance，节点齐全时按编号升序展示相对距离。多节点如实列出。核映射不全时标为未知，禁止按卡号、插槽号或框图位置猜测。
 - 结合历史结果时分别报告拓扑时间与带宽时间，先核对机器、卡号和亲和核。按亲和节点对比各 Rank 的并发 D2H 三轮均值，必要时逐轮核对原始记录。组内最低值与巡检告警分开显示。旧快照缺少 NUMA 时保留未知。
