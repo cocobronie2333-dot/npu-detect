@@ -84,3 +84,28 @@ class VoltageTests(unittest.TestCase):
             for seq in [readings(70),readings(events=1),[""],[status.replace("Warning","Critical")]]:
                 with patch.object(subprocess,"check_output",side_effect=seq), self.assertRaises(RuntimeError):
                     ns["guard"](True)
+
+    def test_keep_host_checkpoint_on_collective_failure(self):
+        import tempfile
+        import copy
+        from types import SimpleNamespace
+        d=self.candidate()
+        h=d["host"]
+        opts=SimpleNamespace(diagnose_voltage=True,mesh_only=False,skip_port_peaks=True,resume=False)
+        after=copy.deepcopy(d)
+        def failure(live,*a,**kw):
+            saved=copy.deepcopy(live)
+            saved["diagnostic"]="降级状态下的诊断数据"
+            saved["bench"]={"D2H":{"averages":[42.5]*8}}
+            live["_host_checkpoint"]=saved
+            raise RuntimeError("communication init failed")
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            with patch.object(report,"CACHE",base),patch.object(report,"scan",return_value=after),patch.object(report,"measure",side_effect=failure):
+                with self.assertRaisesRegex(RuntimeError,"communication init failed"):
+                    report.local_tests(d,h,None,opts,base/"report.html",base/"cache.json")
+            saved=report.read(base/(report.key(h)+"-voltage-host.json"))
+            self.assertIn("降级",saved["diagnostic"])
+            self.assertEqual(d["bench"]["D2H"]["averages"][0],42.5)
+            self.assertNotIn("all64",d["bench"])
+            self.assertFalse((base/"cache.json").exists())

@@ -265,7 +265,19 @@ def ck(r):
 
 def alltoall():
     npu(0)
-    ck(hc.HcclCommInitAll(8, devs, comms))
+    if os.environ.get("NPU_BW_VOLTAGE_CHECK"):
+        # Use the rank-based API for degraded PR runs. Preserve logical NPU = rank.
+        root = C.create_string_buffer(4108)
+        ck(hc.HcclGetRootInfo(root))
+        def init_rank(rank):
+            npu(rank)
+            comm = P()
+            ck(hc.HcclCommInitRootInfo(8, root, rank, C.byref(comm)))
+            comms[rank] = comm.value
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(init_rank, ids))
+    else:
+        ck(hc.HcclCommInitAll(8, devs, comms))
     print("COMM READY", flush=True)
     try:
         for i in ids:

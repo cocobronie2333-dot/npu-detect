@@ -345,6 +345,7 @@ def measure(data, host, monitor, with_ports=True, allow_external=False, *, mesh_
     if voltage:
         spec = [warnings.get(i, []) for i in IDS]
         checks.append("export NPU_BW_VOLTAGE_CHECK=" + shlex.quote(json.dumps(spec)))
+        checks.append("export HCCL_CONNECT_TIMEOUT=120")
     verify = "\n".join(checks)
     edges = endpoints(data)
     if ({(i, j) for i, p, j, q in edges} != {(i, j) for i in IDS for j in IDS if i < j}
@@ -395,7 +396,7 @@ done
 status=$(npu-smi info)
 [ "$(grep -c 'No running processes found in NPU' <<<"$status")" = 8 ] || exit 42
 {verify}
-timeout -k 6s {stage_timeout}s python3 -B -u - {args} 2>&1 | grep --line-buffered -E '^(BENCH |VERIFIED |COMM READY|RuntimeError: |AssertionError: |OSError: |ValueError: |AttributeError: |BrokenBarrierError)' || {{
+timeout -k 6s {stage_timeout}s python3 -B -u - {args} 2>&1 | grep --line-buffered -E '^(BENCH |VERIFIED |COMM READY|RuntimeError: |AssertionError: |OSError: |ValueError: |AttributeError: |BrokenBarrierError|.*ERROR.*(HCCL|HCOMM|Hccl))' || {{
     rc=${{PIPESTATUS[0]}}
     if [ "$rc" = 124 ]; then exit 124; fi
     exit 43
@@ -425,13 +426,25 @@ npu-smi info | grep -c 'No running processes found in NPU' || true"""
             if rc or not lines or (mode == "mesh" and "VERIFIED 67108864" not in lines):
                 detail = next((line[:240] for line in reversed(lines)
                                if re.match(r"^(RuntimeError|AssertionError|OSError|ValueError|AttributeError):", line)), "")
+                if any("tls consistency verify failed" in x.lower() for x in lines):
+                    detail = "HCCL 通信域 TLS 配置不一致，未测 AlltoAll。"
                 reason = {42: "设备有占用或健康状态变化", 43: "探针失败或超时",
                           44: "设备锁冲突或锁文件异常", 124: f"超过 {stage_timeout} 秒"}.get(rc, "未完成测量或校验")
                 raise RuntimeError(f"{mode} 阶段已停止，退出码 {rc}，{reason}。{detail}")
             runs.extend(json.loads(l[6:]) for l in lines if l.startswith("BENCH "))
             if lines[-1] != "8":
                 raise RuntimeError("未确认所有设备已释放，已停止后续测试。")
+            if voltage and mode == "host":
+                # A later communicator failure must not discard valid host transfers.
+                atomic_json(CACHE / (key(host) + "-voltage-host-runs.json"), runs)
+                saved = copy.deepcopy(data)
+                saved["bench"] = summarize(runs)
+                merge_ports(saved, runs)
+                saved["notice"] = "降级诊断主机阶段已释放，集合通信与最终复核另查。"
+                data["_host_checkpoint"] = saved
+                atomic_json(CACHE / (key(host) + "-voltage-host-pending.json"), saved)
     if not mesh_only:
+        data.pop("_host_checkpoint", None)
         data["bench"] = summarize(runs)
         if set(data["bench"]) != set(MODES):
             raise MissingSample("并发试次不完整。")
@@ -661,6 +674,18 @@ def local_tests(data, host, monitor, args, path, cache):
             restore(latest, data)
             data = latest
             continue
+        except (RuntimeError, ValueError, OSError) as exc:
+            saved = live.get("_host_checkpoint")
+            if allow == "voltage" and saved:
+                after = scan(host, monitor)
+                check_idle(after, allow)
+                if fingerprint(after) != fingerprint(data) or voltage_warnings(after) != voltage_warnings(data):
+                    raise ValueError("诊断结束后硬件或告警变化，已保留原始记录。") from exc
+                restore(after,saved)
+                after["notice"] = "已保存主机传输，AlltoAll 未完成。" + str(exc)[:160]
+                atomic_json(CACHE / (key(host)+"-voltage-host.json"), after)
+                data.update(after)
+            raise
         latest = scan(host, monitor)
         check_idle(latest, allow)
         if fingerprint(latest) != fingerprint(data) or diagnostic_warnings(latest, allow) != diagnostic_warnings(data, allow):
