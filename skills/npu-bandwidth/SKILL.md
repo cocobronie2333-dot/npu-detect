@@ -108,6 +108,8 @@ $report = "$HOME\.codex\skills\npu-bandwidth\scripts\report.py"
 
 ## NUMA 拓扑与并发 D2H
 
+- 用户要求用计数器继续定位硬件模块时，Agent 执行 [D2H 硬件路径对照](references/path-pmu.md)。使用 `numa_d2h.py --suite path`，测后用 `path_review.py` 复算、检查采样干扰并导出逐卡与逐事件 CSV。实测标定 UB BA 与 NoC 入口，区分反压观测位置和未核实的仲裁策略。已有组合对照时无需重复全量巡检。
+
 - 当用户要求定位并发 D2H 慢卡时，Agent 按 [并发组合与内存落页对照](references/d2h-numa.md) 执行 `scripts/numa_d2h.py` 的 full 和 intervention 两阶段。仅对核验通过的 950PR 使用，单独保存三轮明细、分组、绑核与页位置，保留原巡检。用户明确授权带电压转换告警做本专项时才追加 `--diagnose-voltage`，沿用相同的健康检查和降级标记。不可由普通巡检自动放宽。
 
 - 只查 NUMA 时使用单机命令加 `--topology-only`，无需占卡压测。在线拓扑采集用 `npu-smi info -t topo` 的逐卡 CPU Affinity 对照 `lscpu -p=cpu,socket,node`，分别记录插槽和亲和节点。读取 sysfs 的 node*/distance，节点齐全时按编号升序展示相对距离。多节点如实列出。核映射不全时标为未知，禁止按卡号、插槽号或框图位置猜测。

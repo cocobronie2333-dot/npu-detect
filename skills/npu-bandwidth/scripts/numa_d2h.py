@@ -27,6 +27,8 @@ def validate(data, degraded):
 
 def execute(client, spec, suite, log):
     script=(HERE/"numa_work.py").read_bytes()+b"\n"+(HERE/"probe.py").read_bytes()
+    if suite in ("path","ring","fail","request"):
+        script=(HERE/"path_pmu.py").read_bytes()+b"\n"+script
     if b"numa_work(sys.argv[2])" not in (HERE/"probe.py").read_bytes():
         raise ValueError("探针版本不匹配。")
     body = r"""set -eo pipefail
@@ -132,7 +134,7 @@ def main():
     p.add_argument("--out",type=Path,required=True)
     p.add_argument("--project",type=Path,default=Path(r"D:\workspace\NPUDetect"))
     p.add_argument("--diagnose-voltage",action="store_true")
-    p.add_argument("--suite",choices=["full","groups","placement","intervention"],default="full")
+    p.add_argument("--suite",choices=["full","groups","placement","intervention","path","ring","fail","request"],default="full")
     p.add_argument("--execute",action="store_true",required=True)
     args=p.parse_args()
     sys.path.insert(0,str(args.project.resolve()))

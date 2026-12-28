@@ -9,6 +9,12 @@ from pathlib import Path
 def plans(suite):
     # cpu set: driver affinity, one dedicated core/card, sibling die, other socket.
     full="01234567"
+    if suite in ("path","ring","fail","request"):
+        from_path = globals().get("path_plan")
+        if from_path is None:
+            from path_pmu import path_plan as from_path
+        yield from from_path(suite)
+        return
     if suite=="intervention":
         yield "rev_init",full,"auto","acl"
         for name in ("ctrl_pre","cap3","cap7","cap2","cap6","cap37","pace","ctrl_post"):
@@ -131,10 +137,15 @@ def limits_for(name):
     return {}
 
 
-def run_window(group,cpu,pointers,seconds,pmu,limits):
+def run_window(group,cpu,pointers,seconds,pmu,limits,path=None):
     window=[]
     def begin():
+        if path:
+            start=path.read()
         window.extend([pmu.read(),now()])
+        if path:
+            window.append(start)
+            path.start(seconds)
     gate=threading.Barrier(len(group),action=begin,timeout=20)
     def worker(i):
         npu(i)
@@ -166,6 +177,7 @@ def run_window(group,cpu,pointers,seconds,pmu,limits):
     with ThreadPoolExecutor(max_workers=len(group)) as pool:
         done=sorted(pool.map(worker,group))
         counters=pmu.diff(window[0])
+        extra={"path":path.finish(window[2])} if path else {}
     wall=max(x[3] for x in done)
     if min(x[1] for x in done)<=0 or max(x[2] for x in done)>50:
         raise RuntimeError("incomplete concurrent window")
@@ -174,17 +186,23 @@ def run_window(group,cpu,pointers,seconds,pmu,limits):
             for spot in (0,sz-64):
                 if C.string_at(pointers[i].value+sz*k+spot,64)!=bytes([17+i])*64:
                     raise RuntimeError("D2H mismatch")
-    return dict(duration=wall,transfers=done,pmu=counters)
+    return dict(duration=wall,transfers=done,pmu=counters,**extra)
 
 
 def numa_work(suite):
     bound={}
     pmu=Counters()
+    path=PathPMU(suite) if suite in ("path","ring","fail","request") else None
     try:
         page=os.sysconf("SC_PAGESIZE")
         default=[page_counts(host[i]) for i in ids]
         start=pmu.read()
+        if path:
+            idle=path.read()
+            path.start(0.6)
         time.sleep(0.6)
+        if path:
+            emit(type="path_idle",**path.finish(idle))
         emit(type="setup",default=default,page=page,background=pmu.diff(start),size=H)
         for name,s,cpu,layout in plans(suite):
             group=list(map(int,s))
@@ -203,11 +221,21 @@ def numa_work(suite):
                 if any(v!={int(layout[i]):H//page} for i,v in zip(group,result)):
                     raise RuntimeError("NUMA placement mismatch")
                 return result
+            if path:
+                bank=name.split("_")[0] if "_" in name else suite
+                if bank!=path.bank:
+                    path.close()
+                    path=PathPMU(bank)
+                    idle=path.read()
+                    path.start(0.6)
+                    time.sleep(0.6)
+                    emit(type="path_idle",**path.finish(idle))
+                path.sample=not name.startswith("quiet")
             before=verify()
             trials=[]
             for k in range(3):
                 guard()
-                trials.append(run_window(group,cpu,pointers,1.5 if len(group)==8 else 0.8,pmu,limits_for(name)))
+                trials.append(run_window(group,cpu,pointers,1.5 if len(group)==8 else 0.8,pmu,limits_for(name),path))
             after=verify()
             avg={i:round(sum(t["transfers"][j][1]/t["duration"]/1e9 for t in trials)/3,3)
                  for j,i in enumerate(sorted(group))}
@@ -221,4 +249,5 @@ def numa_work(suite):
             run("rtHostUnregister",p)
             mm.close()
         pmu.close()
+        if path:path.close()
     emit(type="done")
