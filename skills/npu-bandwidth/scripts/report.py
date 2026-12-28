@@ -63,7 +63,7 @@ def fingerprint(data):
         key(data["host"]),
         data["model"],
         data["chip"],
-        data["board"],
+        [data["board"], [c.get("boardId") for c in data["cards"]]],
         [
             [
                 c["id"],
@@ -241,8 +241,40 @@ def write_mesh_csv(path, records):
     print(path.resolve())
 
 
+def voltage_warnings(data):
+    """Restricted, explicit single-host 950PR diagnosis. No other warning class."""
+    valid = {f"{n:08X}" for n in range(0x8F19A017, 0x8F19A022)}
+    if (data.get("chip") != "Ascend950PR" or data.get("board") != "0x27"
+            or [c["id"] for c in data["cards"]] != IDS):
+        raise ValueError("电压诊断仅支持已核验的八卡 950PR。")
+    require_idle_for_pairs(data)
+    warnings = {}
+    for c in data["cards"]:
+        i = c["id"]
+        if c.get("hostLink") != "UB" or c.get("boardId") not in ("0x0a","0x0d"):
+            raise ValueError(f"NPU {i} 主机口或板号未确认。")
+        for port in ["0/0"] + [f"1/{n}" for n in range(8)] + [f"0/{n}" for n in range(1,9)]:
+            v = c["links"].get(port, {})
+            if not (v.get("status") == "UP" and v.get("kind") == "UB"
+                    and v.get("speed") == v.get("capacity") == 400
+                    and v.get("width") == v.get("maxWidth") == "X4"):
+                raise ValueError(f"NPU {i} 的 {port} 非全宽，停止电压诊断。")
+        codes = c.get("errors", [])
+        if c["health"] == "OK" and not codes and c["state"] == "idle":
+            continue
+        if (c["health"] != "Warning" or c["state"] == "busy"
+                or len(codes) != len(valid) or set(codes) != valid):
+            raise ValueError(f"NPU {i} 告警不符合电压数据转换诊断条件。")
+        warnings[i] = sorted(codes)
+    if not warnings:
+        raise ValueError("未发现指定告警，请使用正常巡检。")
+    return warnings
+
+
 def diagnostic_warnings(data, allow_external):
-    """Only isolate confirmed external lane drops on an otherwise idle PR node."""
+    """Never combine the two diagnostic exceptions."""
+    if allow_external == "voltage":
+        return voltage_warnings(data)
     warnings = {}
     for c in data["cards"]:
         if c.get("hostLink") != "UB" or c.get("occupied") or c["state"] == "busy":
@@ -292,7 +324,13 @@ def measure(data, host, monitor, with_ports=True, allow_external=False, *, mesh_
     warnings = diagnostic_warnings(data, allow_external)
     if mesh_only or with_ports:
         require_idle_for_pairs(data)
-    if warnings:
+    voltage = allow_external == "voltage"
+    if voltage and (with_ports or mesh_only):
+        raise ValueError("电压诊断仅允许单机六项。")
+    if voltage:
+        data["diagnostic"] = ("降级状态下的诊断数据 · NPU " + "、".join(map(str, warnings))
+                              + " 存在 L4.2 电压数据转换告警 8F19A017–8F19A021。不可作为健康基线。")
+    elif warnings:
         data["diagnostic"] = "诊断时存在出框 UB 降宽告警 81B18605，" + "，".join(
             f"NPU {i} 端口 " + "、".join(ports) for i, ports in warnings.items()
         ) + "。仅测试主机与机内 Mesh。"
@@ -304,6 +342,9 @@ def measure(data, host, monitor, with_ports=True, allow_external=False, *, mesh_
         if i in warnings:
             codes = " ".join(c["errors"])
             checks.append(f"""test "$(npu-smi info -t health -i {i} | awk -F: '/Error Code/ {{print $2}}' | xargs)" = "{codes}" || exit 42""")
+    if voltage:
+        spec = [warnings.get(i, []) for i in IDS]
+        checks.append("export NPU_BW_VOLTAGE_CHECK=" + shlex.quote(json.dumps(spec)))
     verify = "\n".join(checks)
     edges = endpoints(data)
     if ({(i, j) for i, p, j, q in edges} != {(i, j) for i in IDS for j in IDS if i < j}
@@ -595,9 +636,9 @@ def check_idle(data, allow_external=False):
 
 def local_tests(data, host, monitor, args, path, cache):
     """Do not retry device errors. Retry missing numeric samples once after a fresh idle scan."""
-    allow = args.diagnose_external_drop
+    allow = "voltage" if getattr(args, "diagnose_voltage", False) else args.diagnose_external_drop
     wanted = ["ports"] if args.mesh_only else ["host"] if args.skip_port_peaks else ["host", "ports"]
-    if (args.resume or len(wanted) == 1) and cache.exists():
+    if allow != "voltage" and (args.resume or len(wanted) == 1) and cache.exists():
         prev = read(cache)
         check(prev, host)
         if fingerprint(data) == fingerprint(prev):
@@ -630,6 +671,8 @@ def local_tests(data, host, monitor, args, path, cache):
             path.parent.mkdir(parents=True, exist_ok=True)
             write_mesh_csv(path.with_suffix(".csv"), mesh_records(data, runs))
         suffix = "-mesh-runs.json" if pending == ["ports"] else "-runs.json"
+        if allow == "voltage":
+            suffix = "-voltage-runs.json"
         pending = [g for g in wanted if not complete(data, g)]
         if not pending:
             atomic_json(CACHE / (key(host) + suffix), runs)
@@ -687,12 +730,18 @@ def cli():
                            help="Include all 28 direct pairs (already the default with --measure)")
     pair_mode.add_argument("--skip-port-peaks", action="store_true",
                            help="Only run the six main metrics with --measure, skipping pairwise copies")
+    ap.add_argument("--diagnose-voltage", action="store_true",
+                    help="Explicit six-metric 950PR L4.2 voltage conversion diagnosis")
     ap.add_argument("--diagnose-external-drop", action="store_true",
                     help="950PR only: permit isolated external UB lane warnings for on-node diagnostics")
     args = ap.parse_args()
     if len(args.target) > 2:
         ap.error("最多指定两台机器。")
     dual = len(args.target) == 2
+    if args.diagnose_voltage and (dual or not args.measure or not args.verify_oem
+            or not args.skip_port_peaks or args.diagnose_external_drop or args.resume
+            or args.mesh_only or args.offline or args.observe or args.topology_only):
+        ap.error("--diagnose-voltage requires one target with --verify-oem --measure --skip-port-peaks")
     read_default = (not dual and (ASSETS/"read-default").is_file()
                     and not any((args.measure,args.observe,args.topology_only,args.offline,
                                  args.mesh_only,args.resume,args.port_peaks,args.skip_port_peaks)))
@@ -735,7 +784,7 @@ def cli():
     path = args.out or CACHE / (name + "-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".html")
     if path.suffix.lower() != ".html":
         ap.error("--out must end in .html")
-    caches = [CACHE / (k + ".json") for k in ids]
+    caches = [CACHE / (k + ("-voltage.json" if args.diagnose_voltage else ".json")) for k in ids]
     if dual:
         import pair
         state_file = CACHE / (name + "-pair.json")
@@ -770,7 +819,7 @@ def cli():
             if dual and reports[0]["chip"] != reports[1]["chip"]:
                 raise ValueError("双机型号不同，已停止。")
             for data in reports:
-                check_idle(data, args.diagnose_external_drop)
+                check_idle(data, "voltage" if args.diagnose_voltage else args.diagnose_external_drop)
             for i, host in enumerate(hosts):
                 if i:
                     latest = scan(host, monitor)

@@ -13,6 +13,41 @@ acl = C.CDLL("/usr/local/Ascend/cann/lib64/libascendcl.so")
 P = C.c_void_p
 
 
+def guard(full=False):
+    # Sample outside timing windows. Never override a new fault or a changed warning.
+    spec = os.environ.get("NPU_BW_VOLTAGE_CHECK")
+    if not spec:
+        return
+    expected = json.loads(spec)
+    def query(*args):
+        return sp.check_output(["npu-smi", "info", *args], text=True, timeout=12)
+    status = query()
+    seen = set()
+    for line in status.splitlines():
+        parts = [s.strip() for s in line.split("|")]
+        if len(parts) < 6 or not parts[1].isdigit() or parts[2] != "Ascend950PR":
+            continue
+        i = int(parts[1])
+        if i not in range(8) or parts[3] != ("Warning" if expected[i] else "OK"):
+            raise RuntimeError("NPU health changed during diagnosis")
+        fields = " ".join(parts[4:]).split()
+        if len(fields) < 2 or not 0 < float(fields[1]) < 70:
+            raise RuntimeError("diagnostic temperature stop on NPU %d" % i)
+        seen.add(i)
+    if len(seen) != 8:
+        raise RuntimeError("missing diagnostic telemetry")
+    if full:
+        for i, codes in enumerate(expected):
+            raw = query("-t","health","-i",str(i))
+            match = re.search(r"Error Code\s*:\s*([^\r\n]+)", raw)
+            if (not match or sorted(match[1].upper().split()) != (sorted(codes) or ["NA"])
+                    or raw.count("VOLTAGE data conversion failure") != len(codes)):
+                raise RuntimeError("diagnostic fault codes changed on NPU %d" % i)
+            events = query("-t","current-fault-event","-i",str(i))
+            if not re.search(r"(?m)^\s*Fault Event Count\s*:\s*0\s*$", events):
+                raise RuntimeError("active or unknown fault events on NPU %d" % i)
+
+
 def run(name, *args):
     rc = getattr(acl, "acl" + name)(*args)
     if rc:
@@ -294,6 +329,7 @@ def alltoall():
 
             trial2(0, 6)
             for num in range(1, 4):
+                guard()
                 trial2(num, 384)
             for j in ids:
                 npu(j)
@@ -312,15 +348,19 @@ def alltoall():
             list(pool.map(destroy, ids))
 
 
+guard(True)
 try:
     setup(ids)
+    guard()
     if mode == "mesh":
         alltoall()
     elif mode == "host":
         for d in ["H2D", "D2H"]:
             for i in ids:
+                guard()
                 peak(i, d, [(i, 0, 0), (i, 1, 0)])
             for k in range(1, 4):
+                guard()
                 trial(d, k)
     elif mode == "ports":
         for i, p, j, q in json.loads(sys.argv[2]):
@@ -331,3 +371,4 @@ try:
         raise ValueError(mode)
 finally:
     clear()
+guard(True)

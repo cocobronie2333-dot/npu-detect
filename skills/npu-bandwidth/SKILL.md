@@ -72,6 +72,18 @@ $report = "$HOME\.codex\skills\npu-bandwidth\scripts\report.py"
 - 默认主动测试仍要求全部 OK。仅对 950PR 的机内诊断，可在 `--measure` 或 `--mesh-only` 后显式加 `--diagnose-external-drop` 隔离纯出框 81B18605 告警。要求告警与 0/1–8 区域内 400 Gbps X4 降到 200 Gbps X2 的 UP 端口一一对应，告警卡无进程、利用率为零、空闲显存至少 90%，所有主机口和 Mesh 为 400 Gbps X4。其他告警或占用均停止。950DT 禁用此例外。两种型号逐对测量前都要求 8 卡无进程、利用率为零、空闲显存至少 90%。全量测量在 AlltoAll 结束后重新核对拓扑及告警，再进入独立的逐对阶段。每阶段持有八张卡的独占文件锁并复查进程与健康状态。结果注明诊断条件，该诊断模式仅评估机内性能。
 - PR 沿用可配置的六项参考百分比。主机侧按单卡 0/0 的物理峰值计算，不将 1/0 相加。全机 Mesh 按 56 个单向端口计算。巡检线不代表厂商验收标准。
 
+## 950PR 电压转换告警专项
+
+仅在用户明确要求带告警测六项时使用。先只读复查健康、当前事件、占用、逐卡板号、HBM 和 NUMA。混合板号自动按卡核验，板号或位置变化后不复用旧 NPU 峰值。普通模式、刷新和全量巡检保持原有健康检查。
+
+```powershell
+& $python -B $report --target 192.0.2.11 --verify-oem --measure --skip-port-peaks --diagnose-voltage
+```
+
+- 单机 OEM 950PR，主板 0x27。只接受每张告警卡完整的 8F19A017 至 8F19A021 共 11 个电压数据转换告警，其他卡必须 OK。要求全部 UB 全宽、无进程、利用率为零、HBM 空闲至少 90%。不允许叠加降宽、跨机、逐对或断点模式。不能据此放行电压调节异常、thermal_trip 或 Critical。
+- 两阶段分别锁卡，前后检查故障码、转换失败描述和当前事件数。采样间核验健康和温度，达到 70°C 停止后续负载。这是本探针的保守停止值。测后复查拓扑、告警和释放。数据独立保存到 `*-voltage.json` 与 `*-voltage-runs.json`，不替换普通巡检缓存。
+- [华为云 A5 故障码](https://support.huaweicloud.com/resmgmt-modelarts/resmgmt-a5_0011.html) 把这组告警列为 L4.2，可能影响性能。报告和导出须标“降级状态下的诊断数据”，不能当健康基线。逐轮列出八卡 D2H、Rank 0 和 4 的均值、56 GB/s 利用率和同亲和组对照，区分八卡合计与逐卡告警。板号、容量和 NUMA 分组重叠时不得推断单一原因。
+
 ## 测量与告警
 
 `assets/thresholds.json` 的六个利用率百分数依次对应单卡 H2D、单卡 D2H、8 卡 H2D、8 卡 D2H、8 卡 D2H 最慢卡、Mesh AlltoAll。用 `--limits '90,90,85,80,70,75'` 一次性覆盖。默认值是自定义巡检线，不能据此宣称通过或未通过厂商验收。低于阈值才告警，等于阈值通过。页面可以临时改动，刷新恢复生成时设置。
@@ -102,7 +114,7 @@ $report = "$HOME\.codex\skills\npu-bandwidth\scripts\report.py"
 
 ## OEM 核验与四机对比
 
-- 明确需要验证 DMI 为 `To Be Filled By O.E.M.` 的机器时，先在单机命令中使用 `--verify-oem --topology-only`。逐卡检查主板 0x27、统一芯片和板号（950DT 对应 0x31，950PR 对应 0x0d）、主机 UB 与驱动 28 对双向 Mesh 映射。保留整机型号未填的标记。该参数不放宽健康或占用要求。
+- 明确需要验证 DMI 为 `To Be Filled By O.E.M.` 的机器时，先在单机命令中使用 `--verify-oem --topology-only`。逐卡检查主板 0x27、统一芯片和逐卡板号（950DT 限 0x31，950PR 支持 0x0a、0x0d 及两者混装）、主机 UB 与驱动 28 对双向 Mesh 映射。保留整机型号未填的标记。该参数不放宽健康或占用要求。
 - 经授权并满足测试条件时，补测六项用 `--verify-oem --measure --skip-port-peaks`。Critical、thermal_trip 或电压调节异常时停止八卡测试，保留故障证据与未测原因。不能用单口 Mesh、跨机 HCCL、七卡结果或只读业务流量填充八卡带宽。独立保留已测项目及其时间。
 - 四机逐台记录 NUMA 采集时间、节点 CPU 范围、距离和各卡亲和核，区分补测和历史数据。用 `assets/numa_compare.js` 的 `hostComparison(record)` 汇总 Rank 0、4 和八卡并发 D2H。输入 `record.numa.cards` 为含 id、nodes 的逐卡记录，`record.rows` 六行依次为逐卡数组、汇总值、物理峰值、ISO 时间组成的四元组。缺测保留空值，表格与拓扑均标“未测”，不计为通过。
 - 六项分母按顺序为 56、56、448、448、56、3136 GB/s。单卡汇总取八卡最小值。逐卡并发 D2H 告警线为 56 乘最慢卡阈值，默认 39.20 GB/s。页面调整百分比时联动更新表格和拓扑。设备上报的 400 Gbps（50 GB/s）仅作链路检查。发布时只使用脱敏的逐项读数、拓扑和必要的故障描述。

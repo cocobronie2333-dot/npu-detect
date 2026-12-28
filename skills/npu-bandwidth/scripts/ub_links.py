@@ -203,6 +203,7 @@ def attach_peaks(data, host):
         record = json.loads(path.read_text(encoding="utf-8-sig"))
         if (record["host"] != key or record["method"] != "peak_bw_200ms"
                 or any(record[k] != data[k] for k in ("model", "chip", "board"))
+                or (data["model"] == OEM_MODEL and record.get("boardIds") != [c["boardId"] for c in data["cards"]])
                 or not isinstance(record["ports"], dict)):
             return
         stamp = datetime.fromisoformat(record["finished"])
@@ -234,17 +235,19 @@ OEM_MODEL = "OEM（整机型号未填）"
 
 def verified_boards(client, chip):
     # Check each card, not just board 0. Never infer the chassis model.
-    expected = {"Ascend950DT": "0x31", "Ascend950PR": "0x0d"}.get(chip)
+    expected = {"Ascend950DT": {"0x31"}, "Ascend950PR": {"0x0a", "0x0d"}}.get(chip)
+    ids = []
     if not expected:
         return False
     for i in range(8):
         raw = read(client, f"npu-smi info -t board -i {i} 2>/dev/null | "
                    "grep -E 'Chip Name|Board ID'")
         values = dict(re.findall(r"(?m)^[ \t]*(Main Board ID|Board ID|Chip Name)\s*:\s*(\S+)", raw))
-        if (values.get("Chip Name") != chip or values.get("Board ID", "").lower() != expected
+        if (values.get("Chip Name") != chip or values.get("Board ID", "").lower() not in expected
                 or values.get("Main Board ID", "").lower() != "0x27"):
             return False
-    return True
+        ids.append(values["Board ID"].lower())
+    return ids
 
 
 def collect_links(client, cards, processes, host=None):
@@ -262,7 +265,8 @@ def collect_links(client, cards, processes, host=None):
             and len(cards) == 8 and all(c.get("name") == chip[1] for c in cards)):
         return {"error": "无法匹配 Atlas 850E / 950DT 或 950PR / 0x27 端口布局。请核对机型及 npu-smi 查询权限。"}
     if oem:
-        if ids != list(range(8)) or not verified_boards(client, chip[1]):
+        board_ids = verified_boards(client, chip[1])
+        if ids != list(range(8)) or not board_ids:
             return {"error": "OEM 逐卡核验失败，未确认八卡主板、板卡和芯片。"}
         product = OEM_MODEL
     ports, readings = link_readings(client, ids)
@@ -289,6 +293,9 @@ def collect_links(client, cards, processes, host=None):
                      "free": card["hbm_free_percent"], "health": card["health"]})
     data = {"model": product, "chip": chip[1], "board": main[1], "cards": rows,
             "finished": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    if oem:
+        for card in rows:
+            card["boardId"] = board_ids[card["id"]]
     if numa:
         data["numa"] = numa
     if host:
